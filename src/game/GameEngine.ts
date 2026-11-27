@@ -1075,7 +1075,10 @@ export class GameEngine {
       this.skinUnlockBannerTimer = 2.2;
     } else {
       this.adapter.playSound('coin');
-      this.showToast(`🎬 解锁进度 +1（${result.progress}/${theme.unlockAdsRequired}），再看 1 次即可解锁！`);
+      const remainAds = Math.max(1, theme.unlockAdsRequired - result.progress);
+      this.showToast(
+        `🎬 解锁进度 +1（${result.progress}/${theme.unlockAdsRequired}），再看 ${remainAds} 次即可解锁！`,
+      );
     }
   }
 

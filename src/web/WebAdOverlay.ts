@@ -298,6 +298,7 @@ export class WebAdOverlay implements WebAdOverlayBridge {
       const closeBtn = this.modalEl.querySelector('#share-fallback-close') as HTMLButtonElement;
       const closeTopBtn = this.modalEl.querySelector('#share-fallback-close-top') as HTMLButtonElement;
 
+      let selectTimerId: number | null = null;
       textarea.value = shareText;
       const selectAllText = () => {
         textarea.focus();
@@ -308,6 +309,10 @@ export class WebAdOverlay implements WebAdOverlayBridge {
       const finish = () => {
         if (resolved) return;
         resolved = true;
+        if (selectTimerId !== null) {
+          window.clearTimeout(selectTimerId);
+          selectTimerId = null;
+        }
         this.modalEl.innerHTML = '';
         this.modalEl.classList.add('hidden');
         resolve(copied);
@@ -347,7 +352,12 @@ export class WebAdOverlay implements WebAdOverlayBridge {
 
       closeBtn.addEventListener('click', finish);
       closeTopBtn.addEventListener('click', finish);
-      setTimeout(selectAllText, 20);
+      selectTimerId = window.setTimeout(() => {
+        selectTimerId = null;
+        if (!resolved) {
+          selectAllText();
+        }
+      }, 20);
     });
   }
 
