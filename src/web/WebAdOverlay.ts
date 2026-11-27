@@ -268,6 +268,89 @@ export class WebAdOverlay implements WebAdOverlayBridge {
     });
   }
 
+  public showShareFallback(shareText: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let copied = false;
+      let resolved = false;
+
+      this.modalEl.classList.remove('hidden');
+      this.modalEl.innerHTML = `
+        <div class="interstitial-wrap">
+          <div class="interstitial-card share-fallback-card">
+            <div class="interstitial-header">
+              <span>📤 分享本局战绩</span>
+              <button type="button" class="ad-close-btn" id="share-fallback-close-top">✕</button>
+            </div>
+            <p class="share-fallback-tip">自动复制未成功，可点击下方按钮全选复制或手动长按复制战绩文案：</p>
+            <textarea class="share-fallback-textarea" id="share-fallback-text" readonly rows="3"></textarea>
+            <div class="share-fallback-status" id="share-fallback-status"></div>
+            <div class="share-fallback-actions">
+              <button type="button" class="btn-abandon" id="share-fallback-close">关闭</button>
+              <button type="button" class="btn-continue" id="share-fallback-copy">📋 重新复制</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const textarea = this.modalEl.querySelector('#share-fallback-text') as HTMLTextAreaElement;
+      const statusEl = this.modalEl.querySelector('#share-fallback-status') as HTMLElement;
+      const copyBtn = this.modalEl.querySelector('#share-fallback-copy') as HTMLButtonElement;
+      const closeBtn = this.modalEl.querySelector('#share-fallback-close') as HTMLButtonElement;
+      const closeTopBtn = this.modalEl.querySelector('#share-fallback-close-top') as HTMLButtonElement;
+
+      textarea.value = shareText;
+      const selectAllText = () => {
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, shareText.length);
+      };
+
+      const finish = () => {
+        if (resolved) return;
+        resolved = true;
+        this.modalEl.innerHTML = '';
+        this.modalEl.classList.add('hidden');
+        resolve(copied);
+      };
+
+      textarea.addEventListener('click', selectAllText);
+      textarea.addEventListener('focus', selectAllText);
+
+      copyBtn.addEventListener('click', async () => {
+        selectAllText();
+        let success = false;
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(shareText);
+            success = true;
+          } catch {
+            // fallback to execCommand below
+          }
+        }
+        if (!success && typeof document !== 'undefined') {
+          try {
+            success =
+              typeof document.execCommand === 'function' && document.execCommand('copy');
+          } catch {
+            success = false;
+          }
+        }
+        if (success) {
+          copied = true;
+          statusEl.textContent = '✅ 已复制到剪贴板，快发给好友吧！';
+          statusEl.className = 'share-fallback-status ok';
+        } else {
+          statusEl.textContent = '请按 Ctrl+C / 长按上方已选中文本进行复制';
+          statusEl.className = 'share-fallback-status';
+        }
+      });
+
+      closeBtn.addEventListener('click', finish);
+      closeTopBtn.addEventListener('click', finish);
+      setTimeout(selectAllText, 20);
+    });
+  }
+
   private renderDebugDrawer(): void {
     const m = this.latestMetrics;
     const req = m?.rewardedRequests ?? 0;

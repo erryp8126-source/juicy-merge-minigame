@@ -192,7 +192,7 @@ export class GameRenderer {
     this.drawAimGuideAndPreview(ctx, theme, state);
     this.drawDangerLine(ctx, theme, state);
     this.drawFruits(ctx, theme, state);
-    this.drawJarFront(ctx, theme);
+    this.drawJarFront(ctx, theme, state.shakeVisualTimer);
     this.drawDangerOverlay(ctx, state);
     this.drawParticlesAndTexts(ctx, state);
     ctx.restore();
@@ -220,6 +220,8 @@ export class GameRenderer {
     if (state.phase === 'hammer_target') {
       this.drawHammerSpotlight(ctx);
       this.drawHammerBanner(ctx);
+    } else if (state.undoConfirmPending && state.phase === 'playing') {
+      this.drawUndoConfirmBanner(ctx, state);
     }
 
     // 12. 复活/爆瓜全屏闪光特效
@@ -243,7 +245,12 @@ export class GameRenderer {
       this.drawSkinShopModal(ctx, theme, state);
     }
 
-    // 14. 激励视频拉起加载遮罩
+    // 14. 新皮肤解锁与切换预览横幅（置于商店等弹窗之上，2.2秒自动淡出）
+    if (state.skinUnlockBannerTimer > 0 && state.skinUnlockBannerName) {
+      this.drawSkinUnlockBanner(ctx, state.skinUnlockBannerName, state.skinUnlockBannerTimer);
+    }
+
+    // 15. 激励视频拉起加载遮罩
     if (state.adLoading) {
       this.drawAdLoadingOverlay(ctx, state.elapsed);
     }
@@ -501,6 +508,13 @@ export class GameRenderer {
       const mul = Math.min(2, 1 + (state.comboCount - 1) * 0.15).toFixed(2);
       ctx.fillText(`🔥 ${state.comboCount}连击  x${mul}`, 0, 0.5);
       ctx.restore();
+    } else if (state.currentIsRainbow && state.canDrop) {
+      this.drawCard(ctx, 232, 74, 162, 34, 17, 'rgba(147, 51, 234, 0.94)', '#E9D5FF');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 11.5px ${FONT_FAMILY}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🌈 万能彩球 · 碰谁升一级', 313, 91.5);
     } else {
       this.drawCard(
         ctx,
@@ -550,6 +564,31 @@ export class GameRenderer {
         ctx.arc(state.aimX, dropY, dropRadius * dropScale + 6, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash(DASH_NONE);
+      } else if (state.currentIsRainbow) {
+        const glowPulse = 0.5 + 0.5 * Math.sin(state.elapsed * 8);
+        ctx.strokeStyle = '#E879F9';
+        ctx.globalAlpha = 0.45 + glowPulse * 0.4;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(state.aimX, dropY, dropRadius + 6 + glowPulse * 3, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (state.rainbowActivateTimer > 0) {
+          const p = 1 - state.rainbowActivateTimer / 0.95;
+          ctx.strokeStyle = '#FDE047';
+          ctx.globalAlpha = Math.max(0, (1 - p) * 0.85);
+          ctx.lineWidth = 3 * (1 - p * 0.6);
+          ctx.beginPath();
+          ctx.arc(state.aimX, dropY, dropRadius + 8 + p * 34, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#C084FC';
+          ctx.globalAlpha = Math.max(0, (1 - p) * 0.65);
+          ctx.beginPath();
+          ctx.arc(state.aimX, dropY, dropRadius + 4 + p * 20, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
       }
 
       ctx.save();
@@ -653,7 +692,11 @@ export class GameRenderer {
     ctx.fill();
   }
 
-  private drawJarFront(ctx: CanvasRenderingContext2D, theme: ThemeDef): void {
+  private drawJarFront(
+    ctx: CanvasRenderingContext2D,
+    theme: ThemeDef,
+    shakeVisualTimer: number,
+  ): void {
     ctx.save();
     const r = 22;
     const { left, right, top, bottom } = JAR_RECT;
@@ -674,6 +717,27 @@ export class GameRenderer {
     ctx.lineWidth = 2;
     ctx.strokeStyle = theme.jarWallAccent;
     ctx.stroke();
+
+    // 摇一摇期间两侧释放动感波纹线，强化物理震动预期反馈
+    if (shakeVisualTimer > 0) {
+      const ratio = Math.min(1, shakeVisualTimer / 0.5);
+      const midY = top + JAR_RECT.height * 0.52;
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2.5;
+      for (let i = 0; i < 2; i++) {
+        const span = 26 + i * 16;
+        const spread = 8 + i * 7 + (1 - ratio) * 10;
+        ctx.globalAlpha = ratio * (0.75 - i * 0.25);
+        ctx.beginPath();
+        ctx.arc(left - spread, midY, span, Math.PI * 0.78, Math.PI * 1.22);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(right + spread, midY, span, -Math.PI * 0.22, Math.PI * 0.22);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
     ctx.restore();
   }
 
@@ -906,6 +970,16 @@ export class GameRenderer {
           true,
           state.elapsed,
         );
+      }
+
+      if (state.shakeVisualTimer > 0 && f.vx * f.vx + f.vy * f.vy > 3600) {
+        ctx.strokeStyle = '#FDE047';
+        ctx.globalAlpha = Math.min(0.65, state.shakeVisualTimer * 1.4);
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, drawR + 2.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
       if (isHammerMode) {
@@ -1470,6 +1544,47 @@ export class GameRenderer {
     this.registerButton('hammer_cancel', cancelX, cancelY, 64, 30);
   }
 
+  private drawUndoConfirmBanner(ctx: CanvasRenderingContext2D, state: GameRenderState): void {
+    const bx = 18;
+    const by = 168;
+    const bw = VIRTUAL_W - 36;
+    const bh = 50;
+    this.drawCard(ctx, bx, by, bw, bh, 18, 'rgba(30, 41, 59, 0.94)', '#F59E0B');
+
+    ctx.fillStyle = '#FEF3C7';
+    ctx.font = `800 12px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const diffPart =
+      state.undoConfirmScoreDiff > 0 ? ` (-${state.undoConfirmScoreDiff}分)` : '';
+    ctx.fillText(
+      `↩️ 撤回【${state.undoConfirmLabel}】恢复至 ${state.undoConfirmTargetScore} 分${diffPart}`,
+      bx + 14,
+      by + 17,
+    );
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `600 10.5px ${FONT_FAMILY}`;
+    ctx.fillText('再点撤回道具或点确认生效 · 点空白处取消', bx + 14, by + 35);
+
+    const okX = bx + bw - 94;
+    const okY = by + 10;
+    this.drawPillButton(ctx, okX, okY, 54, 30, '#F59E0B', '#FFFFFF', '确认', 12);
+    this.registerButton('undo_confirm_ok', okX, okY, 54, 30);
+
+    const cancelX = bx + bw - 34;
+    const cancelY = by + 10;
+    this.drawRoundRect(ctx, cancelX, cancelY, 26, 30, 12);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fill();
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = `700 12px ${FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('✕', cancelX + 13, cancelY + 15.5);
+    this.registerButton('undo_confirm_cancel', cancelX, cancelY, 26, 30);
+  }
+
   private drawTutorialHint(
     ctx: CanvasRenderingContext2D,
     _theme: ThemeDef,
@@ -1693,6 +1808,7 @@ export class GameRenderer {
       const pState = state.props[propId];
       const x = JAR_RECT.left + idx * (w + gap);
       const isHammerActive = propId === 'hammer' && state.phase === 'hammer_target';
+      const isUndoConfirm = propId === 'undo' && state.undoConfirmPending;
       const isRainbowEquipped = propId === 'rainbow' && state.currentIsRainbow;
       const isUnavailable =
         (propId === 'undo' && !state.canUndo) ||
@@ -1706,35 +1822,41 @@ export class GameRenderer {
       this.drawRoundRect(ctx, x, y + 3, w, h, 15);
       ctx.fillStyle = isHammerActive
         ? '#B91C1C'
-        : isUnavailable
-          ? theme.isDark
-            ? 'rgba(15, 23, 42, 0.55)'
-            : 'rgba(148, 163, 184, 0.36)'
-          : theme.isDark
-            ? 'rgba(10, 14, 40, 0.7)'
-            : 'rgba(180, 110, 48, 0.28)';
+        : isUndoConfirm
+          ? '#D97706'
+          : isUnavailable
+            ? theme.isDark
+              ? 'rgba(15, 23, 42, 0.55)'
+              : 'rgba(148, 163, 184, 0.36)'
+            : theme.isDark
+              ? 'rgba(10, 14, 40, 0.7)'
+              : 'rgba(180, 110, 48, 0.28)';
       ctx.fill();
 
       // 按钮主体（不可用态置灰渲染，但保留点击触发轻 Toast 提示）
       this.drawRoundRect(ctx, x, y, w, h - 2, 15);
       ctx.fillStyle = isHammerActive
         ? '#FEE2E2'
-        : isUnavailable
-          ? theme.isDark
-            ? '#1E293B'
-            : '#E5E7EB'
-          : theme.hudCardBg;
+        : isUndoConfirm
+          ? '#FEF3C7'
+          : isUnavailable
+            ? theme.isDark
+              ? '#1E293B'
+              : '#E5E7EB'
+            : theme.hudCardBg;
       ctx.fill();
-      ctx.lineWidth = isHammerActive ? 2.5 : 1.5;
+      ctx.lineWidth = isHammerActive || isUndoConfirm ? 2.5 : 1.5;
       ctx.strokeStyle = isHammerActive
         ? '#EF4444'
-        : isUnavailable
-          ? theme.isDark
-            ? '#334155'
-            : '#CBD5E1'
-          : theme.isDark
-            ? '#4E5AA6'
-            : 'rgba(230, 159, 82, 0.5)';
+        : isUndoConfirm
+          ? '#F59E0B'
+          : isUnavailable
+            ? theme.isDark
+              ? '#334155'
+              : '#CBD5E1'
+            : theme.isDark
+              ? '#4E5AA6'
+              : 'rgba(230, 159, 82, 0.5)';
       ctx.stroke();
 
       // 图标与名称
@@ -1743,14 +1865,27 @@ export class GameRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillText(rule.icon, x + w * 0.5, y + 23);
 
-      ctx.fillStyle = isUnavailable ? (theme.isDark ? '#94A3B8' : '#64748B') : theme.hudText;
+      ctx.fillStyle = isUndoConfirm
+        ? '#B45309'
+        : isUnavailable
+          ? theme.isDark
+            ? '#94A3B8'
+            : '#64748B'
+          : theme.hudText;
       ctx.font = `700 11px ${FONT_FAMILY}`;
-      ctx.fillText(isRainbowEquipped ? '已装填' : rule.label, x + w * 0.5, y + 48);
+      ctx.fillText(
+        isRainbowEquipped ? '已装填' : isUndoConfirm ? '再点确认' : rule.label,
+        x + w * 0.5,
+        y + 48,
+      );
 
       // 右上角消耗角标区分：免费次数(绿) / 看视频(蓝) / 金币价格(黄)
       let badgeText = '';
       let badgeBg = '#10B981';
-      if (isUnavailable) {
+      if (isUndoConfirm) {
+        badgeText = '确认?';
+        badgeBg = '#F59E0B';
+      } else if (isUnavailable) {
         badgeBg = '#94A3B8';
         if (isRainbowEquipped) {
           badgeText = '待发射';
@@ -2289,8 +2424,22 @@ export class GameRenderer {
       ctx.textBaseline = 'top';
       ctx.fillText(t.name, cardX + 16, cardY + 14);
 
+      const statusLabel = isActive ? '使用中' : isUnlocked ? '已拥有' : '未解锁';
+      const statusBg = isActive ? '#10B981' : isUnlocked ? '#3B82F6' : '#E2E8F0';
+      const statusTextColor = isActive || isUnlocked ? '#FFFFFF' : '#64748B';
+      this.drawRoundRect(ctx, cardX + 94, cardY + 13, 48, 19, 9.5);
+      ctx.fillStyle = statusBg;
+      ctx.fill();
+      ctx.fillStyle = statusTextColor;
+      ctx.font = `700 10px ${FONT_FAMILY}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(statusLabel, cardX + 118, cardY + 23);
+
       ctx.fillStyle = '#8C6245';
       ctx.font = `600 11px ${FONT_FAMILY}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
       ctx.fillText(t.subtitle, cardX + 16, cardY + 37);
 
       for (let sIdx = 0; sIdx < SKIN_SHOP_SAMPLE_LEVELS.length; sIdx++) {
@@ -2313,13 +2462,27 @@ export class GameRenderer {
 
       const actY = cardY + 76;
       if (isActive) {
-        this.drawPillButton(ctx, cardX + 14, actY, cardW - 28, 40, '#10B981', '#FFFFFF', '✓ 当前使用中', 14);
+        this.drawPillButton(ctx, cardX + 14, actY, cardW - 28, 40, '#10B981', '#FFFFFF', '✓ 使用中', 14);
       } else if (isUnlocked) {
-        this.drawPillButton(ctx, cardX + 14, actY, cardW - 28, 40, '#3B82F6', '#FFFFFF', '立即切换主题', 14);
+        this.drawPillButton(
+          ctx,
+          cardX + 14,
+          actY,
+          cardW - 28,
+          40,
+          '#3B82F6',
+          '#FFFFFF',
+          '已拥有 · 点击切换',
+          14,
+        );
         this.registerButton(`skin_select_${t.id}`, cardX + 14, actY, cardW - 28, 40);
       } else {
-        const adW = (cardW - 38) * 0.58;
-        const coinW = (cardW - 38) * 0.42;
+        const adsLeft = Math.max(0, t.unlockAdsRequired - adProg);
+        const coinsShort = Math.max(0, t.unlockCoins - state.coins);
+        const canBuy = state.coins >= t.unlockCoins;
+        const adW = (cardW - 38) * 0.52;
+        const coinW = (cardW - 38) * 0.48;
+
         this.drawPillButton(
           ctx,
           cardX + 14,
@@ -2328,12 +2491,11 @@ export class GameRenderer {
           40,
           '#FF6B35',
           '#FFFFFF',
-          `🎬 看视频解锁 (${adProg}/${t.unlockAdsRequired})`,
+          `🎬 还差 ${adsLeft} 次广告`,
           12,
         );
         this.registerButton(`skin_ad_${t.id}`, cardX + 14, actY, adW, 40);
 
-        const canBuy = state.coins >= t.unlockCoins;
         this.drawPillButton(
           ctx,
           cardX + 24 + adW,
@@ -2341,11 +2503,12 @@ export class GameRenderer {
           coinW,
           40,
           canBuy ? '#F59E0B' : '#E2E8F0',
-          canBuy ? '#FFFFFF' : '#94A3B8',
-          `🪙 ${t.unlockCoins} 解锁`,
-          12,
+          canBuy ? '#FFFFFF' : '#64748B',
+          canBuy ? `🪙 可用 ${t.unlockCoins} 金币解锁` : `🪙 还差 ${coinsShort} 金币`,
+          11.5,
         );
-        this.registerButton(`skin_buy_${t.id}`, cardX + 24 + adW, actY, coinW, 40, !canBuy);
+        // 保持可点击以便金币不足时弹出明确差额提示
+        this.registerButton(`skin_buy_${t.id}`, cardX + 24 + adW, actY, coinW, 40, false);
       }
     }
   }
@@ -2439,6 +2602,29 @@ export class GameRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
+  }
+
+  private drawSkinUnlockBanner(
+    ctx: CanvasRenderingContext2D,
+    themeName: string,
+    timer: number,
+  ): void {
+    const fadeIn = Math.min(1, (2.2 - timer) * 5);
+    const fadeOut = Math.min(1, timer * 2.5);
+    const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
+    const bw = 304;
+    const bh = 42;
+    const bx = (VIRTUAL_W - bw) * 0.5;
+    const by = 48 + (1 - fadeIn) * 8;
+
+    ctx.globalAlpha = alpha;
+    this.drawCard(ctx, bx, by, bw, bh, 21, 'rgba(16, 185, 129, 0.96)', '#A7F3D0');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 13.5px ${FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`✨ 已解锁并切换【${themeName}】主题`, VIRTUAL_W * 0.5, by + bh * 0.5 + 0.5);
+    ctx.globalAlpha = 1;
   }
 
   private drawToast(ctx: CanvasRenderingContext2D, text: string, alpha: number): void {

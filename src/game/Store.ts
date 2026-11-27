@@ -342,9 +342,12 @@ export class GameStore {
         };
       };
 
+      const nowMs = Date.now();
       const rawSavedAt = Number(parsed.savedAt);
       const savedAt =
-        Number.isFinite(rawSavedAt) && rawSavedAt > 0 ? Math.floor(rawSavedAt) : Date.now();
+        Number.isFinite(rawSavedAt) && rawSavedAt > 0
+          ? Math.min(Math.floor(rawSavedAt), nowMs)
+          : nowMs;
 
       return {
         version: 1,

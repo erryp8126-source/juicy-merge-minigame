@@ -16,6 +16,7 @@ export interface WebAdOverlayBridge {
   showRewardedVideo(scene: RewardedAdScene, rewardDesc: string): Promise<RewardedAdResult>;
   showInterstitial(scene: string): Promise<InterstitialResult>;
   setBannerVisible(visible: boolean): void;
+  showShareFallback(shareText: string): Promise<boolean>;
 }
 
 /**
@@ -213,10 +214,34 @@ export class WebPlatformAdapter implements IPlatformAdapter {
         await navigator.clipboard.writeText(shareText);
         return true;
       } catch {
-        return false;
+        // fallback to execCommand copy
       }
     }
-    return false;
+
+    if (typeof document !== 'undefined') {
+      const textarea = document.createElement('textarea');
+      textarea.value = shareText;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.left = '-9999px';
+      textarea.style.top = '0';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      try {
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, shareText.length);
+        if (typeof document.execCommand === 'function' && document.execCommand('copy')) {
+          return true;
+        }
+      } catch {
+        // fallback to lightweight share modal
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+
+    return this.adBridge.showShareFallback(shareText);
   }
 
   public showRewardedVideoRaw(

@@ -98,6 +98,9 @@ export interface BoardSnapshot {
   comboCount: number;
   comboTimer: number;
   watermelonsMerged: number;
+  droppedLevel: number;
+  droppedIsRainbow: boolean;
+  droppedLabel: string;
 }
 
 export interface PersistedFruitData {
@@ -196,6 +199,13 @@ export interface GameRenderState {
   runCoinsEarned: number;
   doubleCoinsClaimed: boolean;
   canUndo: boolean;
+  undoConfirmPending: boolean;
+  undoConfirmLabel: string;
+  undoConfirmTargetScore: number;
+  undoConfirmScoreDiff: number;
+  rainbowActivateTimer: number;
+  skinUnlockBannerTimer: number;
+  skinUnlockBannerName: string;
   props: Record<PropType, RunPropState>;
   pendingPropModal: PropType | null;
   shakeVisualTimer: number;

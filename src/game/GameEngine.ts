@@ -99,8 +99,14 @@ export class GameEngine {
   private elapsed = 0;
   private toastText = '';
   private toastTimer = 0;
+  private undoConfirmPending = false;
+  private undoConfirmTimer = 0;
+  private rainbowActivateTimer = 0;
+  private skinUnlockBannerTimer = 0;
+  private skinUnlockBannerName = '';
 
   private props: Record<PropType, RunPropState> = this.createInitialProps();
+  private readonly renderState: GameRenderState;
 
   constructor(adapter: IPlatformAdapter, adManager: AdManager) {
     this.adapter = adapter;
@@ -117,6 +123,69 @@ export class GameEngine {
 
     this.handleResize();
     this.startNewRun(false, false);
+
+    const save = this.store.getData();
+    this.renderState = {
+      phase: this.phase,
+      themeId: save.activeTheme,
+      score: this.score,
+      displayScore: this.displayScore,
+      bestScore: save.bestScore,
+      isNewBest: this.isNewBest,
+      coins: save.coins,
+      muted: save.muted,
+      fruits: this.fruits,
+      particles: this.particles,
+      floatingTexts: this.floatingTexts,
+      aimX: this.aimX,
+      canDrop: true,
+      landingPreviewY: null,
+      cancelDropHover: false,
+      cancelReboundTimer: 0,
+      currentLevel: this.currentLevel,
+      currentIsRainbow: this.currentIsRainbow,
+      nextLevel: this.nextLevel,
+      comboCount: 0,
+      comboTimer: 0,
+      dangerTimer: 0,
+      dangerTickPulse: 0,
+      reviveSafeTimer: 0,
+      reviveMaxSafeSeconds: AD_CONFIG.revive.safeSeconds,
+      reviveSweepTimer: 0,
+      reviveClearCount: 0,
+      revivesUsed: 0,
+      maxRevives: AD_CONFIG.revive.maxPerRun,
+      maxLevelReached: 0,
+      runCoinsEarned: 0,
+      doubleCoinsClaimed: false,
+      canUndo: false,
+      undoConfirmPending: false,
+      undoConfirmLabel: '',
+      undoConfirmTargetScore: 0,
+      undoConfirmScoreDiff: 0,
+      rainbowActivateTimer: 0,
+      skinUnlockBannerTimer: 0,
+      skinUnlockBannerName: '',
+      props: this.props,
+      pendingPropModal: null,
+      shakeVisualTimer: 0,
+      flashAlpha: 0,
+      flashColor: '#FFFFFF',
+      firstWatermelonBannerTimer: 0,
+      adLoading: false,
+      tutorialStep: this.tutorialStep,
+      tutorialHighlightProp: null,
+      resumeSnapshotScore: 0,
+      resumeSnapshotFruitCount: 0,
+      resumeSnapshotMaxLevel: 0,
+      resumeSnapshotSavedAt: 0,
+      elapsed: 0,
+      toastText: '',
+      toastTimer: 0,
+      unlockedThemes: save.unlockedThemes,
+      themeAdProgress: save.themeAdProgress,
+      platformName: this.adapter.platform,
+    };
 
     const savedRun = this.store.loadRunSnapshot();
     if (savedRun) {
@@ -225,6 +294,9 @@ export class GameEngine {
     this.isDraggingDrop = false;
     this.cancelDropHover = false;
     this.cancelReboundTimer = 0;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
+    this.rainbowActivateTimer = 0;
     this.dropCooldown = 0;
     this.currentLevel = this.rollNextDropLevel();
     this.currentIsRainbow = false;
@@ -243,6 +315,9 @@ export class GameEngine {
     this.revivesUsed = 0;
     this.hitstopTimer = 0;
     this.firstWatermelonBannerTimer = 0;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
+    this.rainbowActivateTimer = 0;
     this.tutorialStep = this.store.getData().hasCompletedTutorial ? 4 : 0;
     this.tutorialStep2Timer = 0;
     this.props = this.createInitialProps();
@@ -307,6 +382,13 @@ export class GameEngine {
         this.adapter.playSound('button');
         this.handleButtonClick(btnId);
       }
+      return;
+    }
+
+    // 若正处于撤回二次确认态，点击容器或空白处先取消确认，避免误投球
+    if (this.undoConfirmPending && this.phase === 'playing') {
+      this.undoConfirmPending = false;
+      this.undoConfirmTimer = 0;
       return;
     }
 
@@ -410,6 +492,9 @@ export class GameEngine {
 
     this.dropCooldown = DROP_COOLDOWN_SEC;
     this.currentIsRainbow = false;
+    this.rainbowActivateTimer = 0;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
     this.currentLevel = this.nextLevel;
     this.nextLevel = this.rollNextDropLevel();
     this.aimX = this.clampAimX(this.aimX);
@@ -419,6 +504,10 @@ export class GameEngine {
   }
 
   private saveUndoSnapshot(): void {
+    const theme = THEMES[this.store.getData().activeTheme];
+    const droppedLabel = this.currentIsRainbow
+      ? '万能彩球'
+      : theme.items[Math.max(0, Math.min(10, this.currentLevel))].name;
     this.lastSnapshot = {
       fruits: this.fruits.map((f) => ({
         id: f.id,
@@ -441,6 +530,9 @@ export class GameEngine {
       comboCount: this.comboCount,
       comboTimer: this.comboTimer,
       watermelonsMerged: this.watermelonsMerged,
+      droppedLevel: this.currentLevel,
+      droppedIsRainbow: this.currentIsRainbow,
+      droppedLabel,
     };
   }
 
@@ -460,6 +552,29 @@ export class GameEngine {
   }
 
   private handleButtonClick(id: string): void {
+    if (
+      id !== 'prop_undo' &&
+      id !== 'undo_confirm_ok' &&
+      id !== 'undo_confirm_cancel' &&
+      this.undoConfirmPending
+    ) {
+      this.undoConfirmPending = false;
+      this.undoConfirmTimer = 0;
+    }
+
+    // 撤回二次确认浮动条按钮
+    if (id === 'undo_confirm_ok') {
+      this.undoConfirmPending = true;
+      this.onClickPropButton('undo');
+      return;
+    }
+    if (id === 'undo_confirm_cancel') {
+      this.undoConfirmPending = false;
+      this.undoConfirmTimer = 0;
+      this.showToast('↩️ 已取消撤回');
+      return;
+    }
+
     // 顶部 HUD
     if (id === 'hud_mute') {
       const nextMuted = !this.store.getData().muted;
@@ -605,9 +720,20 @@ export class GameEngine {
       this.showToast('场上还没有可摇晃的水果');
       return;
     }
-    if (propId === 'undo' && !this.lastSnapshot) {
-      this.showToast('暂无可撤回的上一步');
-      return;
+    if (propId === 'undo') {
+      if (!this.lastSnapshot) {
+        this.undoConfirmPending = false;
+        this.undoConfirmTimer = 0;
+        this.showToast('暂无可撤回的上一步');
+        return;
+      }
+      if (!this.undoConfirmPending) {
+        this.undoConfirmPending = true;
+        this.undoConfirmTimer = 6.0;
+        return;
+      }
+      this.undoConfirmPending = false;
+      this.undoConfirmTimer = 0;
     }
 
     const pState = this.props[propId];
@@ -700,10 +826,12 @@ export class GameEngine {
         return false;
       }
       this.currentIsRainbow = true;
+      this.rainbowActivateTimer = 0.95;
       this.aimX = this.clampAimX(this.aimX);
+      this.spawnBurstParticles(this.aimX, DROPPER_Y, '#C084FC', 28, 14);
       this.adapter.playSound('unlock');
       this.adapter.vibrate('medium');
-      this.showToast('🌈 万能彩球已装填！碰谁升级谁');
+      this.showToast('🌈 已变为万能彩球（碰谁升一级）');
       return true;
     }
     if (propId === 'shake') {
@@ -873,6 +1001,8 @@ export class GameEngine {
   private enterGameOver(): void {
     this.phase = 'game_over';
     this.dangerTimer = 0;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
     this.runCoinsEarned = Math.max(15, Math.floor(this.score / 25));
     this.doubleCoinsClaimed = false;
 
@@ -941,7 +1071,8 @@ export class GameEngine {
       this.adapter.vibrate('heavy');
       this.spawnConfetti(VIRTUAL_W * 0.5, 340, 32);
       this.adManager.track('skin_unlocked', { theme: themeId, source: 'rewarded_ad' });
-      this.showToast(`🎉 已永久解锁并切换：${theme.name}！`);
+      this.skinUnlockBannerName = theme.name;
+      this.skinUnlockBannerTimer = 2.2;
     } else {
       this.adapter.playSound('coin');
       this.showToast(`🎬 解锁进度 +1（${result.progress}/${theme.unlockAdsRequired}），再看 1 次即可解锁！`);
@@ -950,8 +1081,10 @@ export class GameEngine {
 
   private handleBuySkinWithCoins(themeId: ThemeId): void {
     const theme = THEMES[themeId];
-    if (!this.store.spendCoins(theme.unlockCoins)) {
-      this.showToast('金币不足，看 2 次激励视频也可免费解锁！');
+    const currentCoins = this.store.getData().coins;
+    if (currentCoins < theme.unlockCoins || !this.store.spendCoins(theme.unlockCoins)) {
+      const deficit = Math.max(1, theme.unlockCoins - currentCoins);
+      this.showToast(`🪙 还差 ${deficit} 金币，看广告也可免费解锁！`);
       return;
     }
     this.store.unlockTheme(themeId);
@@ -960,14 +1093,19 @@ export class GameEngine {
     this.adapter.vibrate('heavy');
     this.spawnConfetti(VIRTUAL_W * 0.5, 340, 30);
     this.adManager.track('skin_unlocked', { theme: themeId, source: 'coins' });
-    this.showToast(`🎉 兑换成功！已切换：${theme.name}`);
+    this.skinUnlockBannerName = theme.name;
+    this.skinUnlockBannerTimer = 2.2;
   }
 
   private async handleShareScore(): Promise<void> {
     const ok = await this.adapter.shareGame('元气大西瓜', this.score);
-    this.adManager.track('share_click', { score: this.score });
+    this.adManager.track('share_click', { score: this.score, shared: ok });
     if (this.adapter.platform === 'web') {
-      this.showToast(ok ? '📋 战绩文案已复制，快发给好友吧！' : '📤 微信/抖音小游戏端支持一键转发好友');
+      if (ok) {
+        this.showToast('📋 战绩文案已复制，快发给好友吧！');
+      }
+    } else if (!ok) {
+      this.showToast('📤 可点击右上角菜单转发给好友');
     }
   }
 
@@ -1085,6 +1223,9 @@ export class GameEngine {
     this.hitstopTimer = 0;
     this.firstWatermelonBannerTimer = 0;
     this.cancelReboundTimer = 0;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
+    this.rainbowActivateTimer = 0;
     this.dropCooldown = 0;
     this.aimX = this.clampAimX(VIRTUAL_W * 0.5);
 
@@ -1173,6 +1314,18 @@ export class GameEngine {
     }
     if (this.firstWatermelonBannerTimer > 0) {
       this.firstWatermelonBannerTimer = Math.max(0, this.firstWatermelonBannerTimer - dt);
+    }
+    if (this.rainbowActivateTimer > 0) {
+      this.rainbowActivateTimer = Math.max(0, this.rainbowActivateTimer - dt);
+    }
+    if (this.skinUnlockBannerTimer > 0) {
+      this.skinUnlockBannerTimer = Math.max(0, this.skinUnlockBannerTimer - dt);
+    }
+    if (this.undoConfirmTimer > 0) {
+      this.undoConfirmTimer = Math.max(0, this.undoConfirmTimer - dt);
+      if (this.undoConfirmTimer === 0) {
+        this.undoConfirmPending = false;
+      }
     }
 
     // 平滑跳分动画
@@ -1374,6 +1527,8 @@ export class GameEngine {
   private onOverflowTriggered(): void {
     this.isDraggingDrop = false;
     this.cancelDropHover = false;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
     if (this.revivesUsed < AD_CONFIG.revive.maxPerRun) {
       this.revivePreviewClearCount = this.getReviveClearCandidates().length;
       this.phase = 'revive_prompt';
@@ -1504,62 +1659,70 @@ export class GameEngine {
 
   private renderFrame(): void {
     const save = this.store.getData();
-    const state: GameRenderState = {
-      phase: this.phase,
-      themeId: save.activeTheme,
-      score: this.score,
-      displayScore: this.displayScore,
-      bestScore: save.bestScore,
-      isNewBest: this.isNewBest,
-      coins: save.coins,
-      muted: save.muted,
-      fruits: this.fruits,
-      particles: this.particles,
-      floatingTexts: this.floatingTexts,
-      aimX: this.aimX,
-      canDrop: this.dropCooldown <= 0,
-      landingPreviewY: this.computeLandingPreviewY(),
-      cancelDropHover: this.cancelDropHover,
-      cancelReboundTimer: this.cancelReboundTimer,
-      currentLevel: this.currentLevel,
-      currentIsRainbow: this.currentIsRainbow,
-      nextLevel: this.nextLevel,
-      comboCount: this.comboCount,
-      comboTimer: this.comboTimer,
-      dangerTimer: this.dangerTimer,
-      dangerTickPulse: this.dangerTickPulse,
-      reviveSafeTimer: this.reviveSafeTimer,
-      reviveMaxSafeSeconds: AD_CONFIG.revive.safeSeconds,
-      reviveSweepTimer: this.reviveSweepTimer,
-      reviveClearCount: this.revivePreviewClearCount,
-      revivesUsed: this.revivesUsed,
-      maxRevives: AD_CONFIG.revive.maxPerRun,
-      maxLevelReached: this.maxLevelReached,
-      runCoinsEarned: this.runCoinsEarned,
-      doubleCoinsClaimed: this.doubleCoinsClaimed,
-      canUndo: this.lastSnapshot !== null,
-      props: this.props,
-      pendingPropModal: this.pendingPropModal,
-      shakeVisualTimer: this.shakeVisualTimer,
-      flashAlpha: this.flashAlpha,
-      flashColor: this.flashColor,
-      firstWatermelonBannerTimer: this.firstWatermelonBannerTimer,
-      adLoading: this.adManager.isLoadingAd(),
-      tutorialStep: this.tutorialStep,
-      tutorialHighlightProp: this.getTutorialHighlightProp(),
-      resumeSnapshotScore: this.pendingResumeSnapshot?.score ?? 0,
-      resumeSnapshotFruitCount: this.pendingResumeSnapshot?.fruits.length ?? 0,
-      resumeSnapshotMaxLevel: this.pendingResumeSnapshot?.maxLevelReached ?? 0,
-      resumeSnapshotSavedAt: this.pendingResumeSnapshot?.savedAt ?? 0,
-      elapsed: this.elapsed,
-      toastText: this.toastText,
-      toastTimer: this.toastTimer,
-      unlockedThemes: save.unlockedThemes,
-      themeAdProgress: save.themeAdProgress,
-      platformName: this.adapter.platform,
-    };
+    const s = this.renderState;
+    s.phase = this.phase;
+    s.themeId = save.activeTheme;
+    s.score = this.score;
+    s.displayScore = this.displayScore;
+    s.bestScore = save.bestScore;
+    s.isNewBest = this.isNewBest;
+    s.coins = save.coins;
+    s.muted = save.muted;
+    s.fruits = this.fruits;
+    s.particles = this.particles;
+    s.floatingTexts = this.floatingTexts;
+    s.aimX = this.aimX;
+    s.canDrop = this.dropCooldown <= 0;
+    s.landingPreviewY = this.computeLandingPreviewY();
+    s.cancelDropHover = this.cancelDropHover;
+    s.cancelReboundTimer = this.cancelReboundTimer;
+    s.currentLevel = this.currentLevel;
+    s.currentIsRainbow = this.currentIsRainbow;
+    s.nextLevel = this.nextLevel;
+    s.comboCount = this.comboCount;
+    s.comboTimer = this.comboTimer;
+    s.dangerTimer = this.dangerTimer;
+    s.dangerTickPulse = this.dangerTickPulse;
+    s.reviveSafeTimer = this.reviveSafeTimer;
+    s.reviveMaxSafeSeconds = AD_CONFIG.revive.safeSeconds;
+    s.reviveSweepTimer = this.reviveSweepTimer;
+    s.reviveClearCount = this.revivePreviewClearCount;
+    s.revivesUsed = this.revivesUsed;
+    s.maxRevives = AD_CONFIG.revive.maxPerRun;
+    s.maxLevelReached = this.maxLevelReached;
+    s.runCoinsEarned = this.runCoinsEarned;
+    s.doubleCoinsClaimed = this.doubleCoinsClaimed;
+    s.canUndo = this.lastSnapshot !== null;
+    s.undoConfirmPending = this.undoConfirmPending && this.lastSnapshot !== null;
+    s.undoConfirmLabel = this.lastSnapshot?.droppedLabel ?? '';
+    s.undoConfirmTargetScore = this.lastSnapshot?.score ?? this.score;
+    s.undoConfirmScoreDiff = this.lastSnapshot
+      ? Math.max(0, this.score - this.lastSnapshot.score)
+      : 0;
+    s.rainbowActivateTimer = this.rainbowActivateTimer;
+    s.skinUnlockBannerTimer = this.skinUnlockBannerTimer;
+    s.skinUnlockBannerName = this.skinUnlockBannerName;
+    s.props = this.props;
+    s.pendingPropModal = this.pendingPropModal;
+    s.shakeVisualTimer = this.shakeVisualTimer;
+    s.flashAlpha = this.flashAlpha;
+    s.flashColor = this.flashColor;
+    s.firstWatermelonBannerTimer = this.firstWatermelonBannerTimer;
+    s.adLoading = this.adManager.isLoadingAd();
+    s.tutorialStep = this.tutorialStep;
+    s.tutorialHighlightProp = this.getTutorialHighlightProp();
+    s.resumeSnapshotScore = this.pendingResumeSnapshot?.score ?? 0;
+    s.resumeSnapshotFruitCount = this.pendingResumeSnapshot?.fruits.length ?? 0;
+    s.resumeSnapshotMaxLevel = this.pendingResumeSnapshot?.maxLevelReached ?? 0;
+    s.resumeSnapshotSavedAt = this.pendingResumeSnapshot?.savedAt ?? 0;
+    s.elapsed = this.elapsed;
+    s.toastText = this.toastText;
+    s.toastTimer = this.toastTimer;
+    s.unlockedThemes = save.unlockedThemes;
+    s.themeAdProgress = save.themeAdProgress;
+    s.platformName = this.adapter.platform;
 
-    this.renderer.render(this.ctx, this.transform, state);
+    this.renderer.render(this.ctx, this.transform, s);
   }
 
   // ==================== 仅供 Web 商业化调试台调用的测试方法 ====================
