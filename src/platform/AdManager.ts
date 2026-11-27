@@ -9,6 +9,8 @@ import type {
 
 type MetricsListener = (snapshot: AdMetricsSnapshot) => void;
 
+const AD_STATE_STORAGE_KEY = 'juicy_merge_ad_state_v1';
+
 /**
  * 统一商业化广告调度中心（IAA Manager）
  * 负责：防连点互斥锁、插屏频控保护、激励结果校验、漏斗埋点统计
@@ -16,6 +18,7 @@ type MetricsListener = (snapshot: AdMetricsSnapshot) => void;
 export class AdManager {
   private readonly adapter: IPlatformAdapter;
   private isShowingModalAd = false;
+  private loadingRewardedAd = false;
   private lastRewardRequestAt = 0;
   private lastRewardCompletedAt = 0;
   private lastInterstitialAt = 0;
@@ -34,10 +37,38 @@ export class AdManager {
 
   constructor(adapter: IPlatformAdapter) {
     this.adapter = adapter;
+    this.completedGamesCount = this.loadCompletedGamesCount();
+  }
+
+  private loadCompletedGamesCount(): number {
+    try {
+      const raw = this.adapter.getStorageItem(AD_STATE_STORAGE_KEY);
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw) as { completedGamesCount?: unknown };
+      const count = Number(parsed?.completedGamesCount);
+      return Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private saveCompletedGamesCount(): void {
+    try {
+      this.adapter.setStorageItem(
+        AD_STATE_STORAGE_KEY,
+        JSON.stringify({ completedGamesCount: this.completedGamesCount }),
+      );
+    } catch {
+      // ignore storage errors
+    }
   }
 
   public isBusy(): boolean {
     return this.isShowingModalAd;
+  }
+
+  public isLoadingAd(): boolean {
+    return this.loadingRewardedAd;
   }
 
   public subscribe(listener: MetricsListener): () => void {
@@ -100,6 +131,7 @@ export class AdManager {
     }
 
     this.isShowingModalAd = true;
+    this.loadingRewardedAd = true;
     this.lastRewardRequestAt = now;
     this.rewardedRequests += 1;
     if (!this.byScene[scene]) {
@@ -132,9 +164,10 @@ export class AdManager {
         rewarded: false,
         reason: 'load_failed',
         scene,
-        message: '广告拉取异常，请稍后再试',
+        message: '广告暂未准备好，请稍后再试',
       };
     } finally {
+      this.loadingRewardedAd = false;
       this.isShowingModalAd = false;
     }
   }
@@ -158,17 +191,25 @@ export class AdManager {
    */
   public async maybeShowGameOverInterstitial(): Promise<InterstitialResult> {
     this.completedGamesCount += 1;
+    this.saveCompletedGamesCount();
     const now = Date.now();
     const cfg = AD_CONFIG.interstitial;
 
+    // 新人保护期直接跳过，不计入节流拦截统计
     const tooEarlyForNewUser = this.completedGamesCount < cfg.minGamesBeforeFirst;
-    const notFrequencyMatch = (this.completedGamesCount - cfg.minGamesBeforeFirst) % cfg.everyNGames !== 0;
+    if (tooEarlyForNewUser) {
+      this.track('ad_interstitial_new_user_skip', { games: this.completedGamesCount });
+      this.emitMetrics();
+      return { shown: false, reason: 'throttled' };
+    }
+
+    const notFrequencyMatch =
+      (this.completedGamesCount - cfg.minGamesBeforeFirst) % cfg.everyNGames !== 0;
     const inCooldown = now - this.lastInterstitialAt < cfg.cooldownMs;
     const justWatchedRewarded = now - this.lastRewardCompletedAt < cfg.afterRewardCooldownMs;
 
     if (
       this.isShowingModalAd ||
-      tooEarlyForNewUser ||
       notFrequencyMatch ||
       inCooldown ||
       justWatchedRewarded
@@ -176,7 +217,7 @@ export class AdManager {
       this.interstitialThrottled += 1;
       this.track('ad_interstitial_throttled', {
         games: this.completedGamesCount,
-        tooEarlyForNewUser,
+        notFrequencyMatch,
         inCooldown,
         justWatchedRewarded,
       });

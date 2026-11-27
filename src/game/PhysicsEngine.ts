@@ -1,5 +1,5 @@
 import { TIER_RADII } from '../config/themes';
-import { JAR_RECT, type FruitBody } from './types';
+import { DANGER_Y, JAR_RECT, type FruitBody } from './types';
 
 export interface MergeEvent {
   a: FruitBody;
@@ -15,13 +15,18 @@ const SUB_STEPS = 6;
 const RESTITUTION = 0.14;
 const WALL_RESTITUTION = 0.22;
 const FRICTION = 0.26;
-const LINEAR_DAMPING = 0.9965;
-const ANGULAR_DAMPING = 0.985;
+const PENETRATION_SLOP = 0.5;
+const LINEAR_DAMPING_PER_FRAME = Math.pow(0.9965, SUB_STEPS);
+const ANGULAR_DAMPING_PER_FRAME = Math.pow(0.985, SUB_STEPS);
+const FLOOR_FRICTION_PER_FRAME = Math.pow(0.96, SUB_STEPS);
 const MAX_SPEED = 1150;
+const SHAKE_MAX_VX = 460;
+const SHAKE_MAX_VY = 420;
+const SHAKE_MAX_ANGULAR_VEL = 12;
 
 /**
  * 零依赖轻量级 2D 圆形刚体物理引擎（针对合成大西瓜手感调优）
- * 特性：6 子步防穿模、质量按面积加权、平滑滚动与摩擦、同级自动合并触发、支持摇一摇物理脉冲
+ * 特性：6 子步防穿模、帧率无关指数阻尼、0.5px 穿透容差防微抖、重合球分离法向量兜底、质量按面积加权
  */
 export class PhysicsEngine {
   private nextId = 1;
@@ -69,6 +74,9 @@ export class PhysicsEngine {
   public step(fruits: FruitBody[], rawDt: number): MergeEvent[] {
     const dt = Math.min(rawDt, 1 / 30);
     const subDt = dt / SUB_STEPS;
+    const linDamp = Math.pow(LINEAR_DAMPING_PER_FRAME, subDt * 60);
+    const angDamp = Math.pow(ANGULAR_DAMPING_PER_FRAME, subDt * 60);
+    const floorDamp = Math.pow(FLOOR_FRICTION_PER_FRAME, subDt * 60);
     const merges: MergeEvent[] = [];
 
     // 更新动画状态与年龄（每帧一次）
@@ -100,7 +108,7 @@ export class PhysicsEngine {
     }
 
     for (let s = 0; s < SUB_STEPS; s++) {
-      // 1. 积分受力与速度
+      // 1. 积分受力与速度（帧率无关阻尼）
       for (const f of fruits) {
         if (f.merging) continue;
         f.vy += GRAVITY * subDt;
@@ -117,9 +125,9 @@ export class PhysicsEngine {
         f.y += f.vy * subDt;
         f.angle += f.angularVel * subDt;
 
-        f.vx *= LINEAR_DAMPING;
-        f.vy *= LINEAR_DAMPING;
-        f.angularVel *= ANGULAR_DAMPING;
+        f.vx *= linDamp;
+        f.vy *= linDamp;
+        f.angularVel *= angDamp;
       }
 
       // 2. 圆形刚体两两碰撞与合成检测
@@ -150,21 +158,35 @@ export class PhysicsEngine {
               break;
             }
 
-            const dist = Math.sqrt(distSq) || 0.0001;
-            const nx = dx / dist;
-            const ny = dy / dist;
+            let dist: number;
+            let nx: number;
+            let ny: number;
+            if (distSq < 1e-8) {
+              // 球心完全重合时使用非零默认分离法向量，避免 (0, 0) 无法分离
+              dist = 0;
+              const sign = ((a.id ^ b.id) & 1) === 0 ? 1 : -1;
+              nx = sign * 0.2588190451;
+              ny = -0.9659258263;
+            } else {
+              dist = Math.sqrt(distSq);
+              nx = dx / dist;
+              ny = dy / dist;
+            }
             const overlap = minDist - dist;
 
             const invMassA = 1 / a.mass;
             const invMassB = 1 / b.mass;
             const invMassSum = invMassA + invMassB;
 
-            // 位置分离（按反质量分配，大球更稳）
-            const corr = (overlap * 0.82) / invMassSum;
-            a.x -= nx * corr * invMassA;
-            a.y -= ny * corr * invMassA;
-            b.x += nx * corr * invMassB;
-            b.y += ny * corr * invMassB;
+            // 位置分离（加入 0.5px 穿透容差 slop 消除堆叠静置微抖）
+            const slopOverlap = Math.max(0, overlap - PENETRATION_SLOP);
+            if (slopOverlap > 0) {
+              const corr = (slopOverlap * 0.82) / invMassSum;
+              a.x -= nx * corr * invMassA;
+              a.y -= ny * corr * invMassA;
+              b.x += nx * corr * invMassB;
+              b.y += ny * corr * invMassB;
+            }
 
             // 法向相对速度
             const rvx = b.vx - a.vx;
@@ -224,7 +246,7 @@ export class PhysicsEngine {
             f.vy = Math.abs(f.vy) < 42 ? 0 : -f.vy * RESTITUTION;
           }
           // 地面滚动摩擦
-          f.vx *= 0.96;
+          f.vx *= floorDamp;
           f.angularVel = f.vx / Math.max(12, f.radius);
         }
       }
@@ -274,14 +296,27 @@ export class PhysicsEngine {
 
   /**
    * 摇一摇道具：给容器内所有水果施加一次强烈的随机物理扰动
+   * - 修正万能彩球 (level === -1) 的质量权重
+   * - 靠近顶部警戒线的水果衰减向上冲量并对 vx/vy 限幅，防止直接震飞出警戒线
    */
   public applyShakeImpulse(fruits: FruitBody[]): void {
     const dir = Math.random() > 0.5 ? 1 : -1;
+    const span = Math.max(1, JAR_RECT.bottom - DANGER_Y);
     for (const f of fruits) {
-      const weightFactor = Math.max(0.55, 1.25 - f.level * 0.06);
-      f.vx += (dir * (180 + Math.random() * 210) + (Math.random() - 0.5) * 160) * weightFactor;
-      f.vy -= (260 + Math.random() * 260) * weightFactor;
-      f.angularVel += (Math.random() - 0.5) * 8;
+      const effectiveLevel = f.isRainbow || f.level < 0 ? 2 : f.level;
+      const weightFactor = Math.max(0.55, Math.min(1.2, 1.2 - effectiveLevel * 0.06));
+      const heightRatio = Math.max(0, Math.min(1, (f.y - DANGER_Y) / span));
+      const upScale = 0.25 + 0.75 * heightRatio;
+
+      const dvx = (dir * (180 + Math.random() * 210) + (Math.random() - 0.5) * 160) * weightFactor;
+      const dvy = (260 + Math.random() * 260) * weightFactor * upScale;
+
+      f.vx = Math.max(-SHAKE_MAX_VX, Math.min(SHAKE_MAX_VX, f.vx + dvx));
+      f.vy = Math.max(-SHAKE_MAX_VY, Math.min(SHAKE_MAX_VY, f.vy - dvy));
+      f.angularVel = Math.max(
+        -SHAKE_MAX_ANGULAR_VEL,
+        Math.min(SHAKE_MAX_ANGULAR_VEL, f.angularVel + (Math.random() - 0.5) * 8),
+      );
     }
   }
 

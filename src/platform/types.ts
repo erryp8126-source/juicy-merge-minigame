@@ -36,6 +36,11 @@ export interface ViewportInfo {
   safeAreaBottom: number;
 }
 
+export interface SafeAreaInsets {
+  top: number;
+  bottom: number;
+}
+
 export interface PointerHandlers {
   onDown: (clientX: number, clientY: number) => void;
   onMove: (clientX: number, clientY: number) => void;
@@ -66,10 +71,16 @@ export interface IPlatformAdapter {
   readonly platform: PlatformType;
   getCanvas(): HTMLCanvasElement;
   getViewport(): ViewportInfo;
+  getSafeAreaInsets(): SafeAreaInsets;
   bindPointerEvents(handlers: PointerHandlers): () => void;
   onResize(callback: () => void): () => void;
+  onHide(callback: () => void): () => void;
+  requestFrame(callback: () => void): number;
+  cancelFrame(id: number): void;
+  createOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null;
   getStorageItem(key: string): string | null;
   setStorageItem(key: string, value: string): void;
+  removeStorageItem(key: string): void;
   vibrate(style: 'light' | 'medium' | 'heavy'): void;
   playSound(name: SoundEffectName, pitchStep?: number): void;
   setMuted(muted: boolean): void;
@@ -80,4 +91,5 @@ export interface IPlatformAdapter {
   hideBannerRaw(): void;
   showInterstitialRaw(scene: string): Promise<InterstitialResult>;
   trackEventRaw(event: AnalyticsEvent): void;
+  destroy(): void;
 }

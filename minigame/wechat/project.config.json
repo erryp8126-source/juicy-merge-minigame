@@ -1,18 +1,35 @@
 {
   "description": "元气大西瓜 - 微信小游戏工程配置",
   "packOptions": {
-    "ignore": []
+    "ignore": [
+      {
+        "type": "glob",
+        "value": "**/.DS_Store"
+      },
+      {
+        "type": "suffix",
+        "value": ".map"
+      },
+      {
+        "type": "suffix",
+        "value": ".md"
+      },
+      {
+        "type": "suffix",
+        "value": ".ts"
+      }
+    ]
   },
   "setting": {
     "urlCheck": true,
-    "es6": true,
+    "es6": false,
     "postcss": false,
-    "minified": true,
+    "minified": false,
     "newFeature": true
   },
   "compileType": "game",
   "libVersion": "3.4.0",
   "appid": "touristappid",
-  "projectname": "juicy-merge-wechat",
+  "projectname": "元气大西瓜",
   "condition": {}
 }

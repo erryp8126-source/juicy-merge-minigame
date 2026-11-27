@@ -1,7 +1,7 @@
 import { AD_CONFIG, type PropType, type RewardedAdScene } from '../config/adConfig';
 import { THEMES, TIER_RADII, TIER_SCORES, type ThemeId } from '../config/themes';
 import type { AdManager } from '../platform/AdManager';
-import type { IPlatformAdapter } from '../platform/types';
+import type { IPlatformAdapter, RewardedAdResult } from '../platform/types';
 import { PhysicsEngine } from './PhysicsEngine';
 import { GameRenderer, type ViewportTransform } from './Renderer';
 import { GameStore } from './Store';
@@ -17,25 +17,30 @@ import {
   type GamePhase,
   type GameRenderState,
   type Particle,
+  type PersistedRunSnapshot,
   type RunPropState,
 } from './types';
 
 const DROP_COOLDOWN_SEC = 0.38;
 const COMBO_WINDOW_SEC = 1.65;
+const CANCEL_DROP_Y = 74;
 
 export class GameEngine {
   private readonly adapter: IPlatformAdapter;
   private readonly adManager: AdManager;
   private readonly store: GameStore;
   private readonly physics = new PhysicsEngine();
-  private readonly renderer = new GameRenderer();
+  private readonly renderer: GameRenderer;
   private readonly ctx: CanvasRenderingContext2D;
 
   private transform: ViewportTransform = { scale: 1, offsetX: 0, offsetY: 0, width: 420, height: 780 };
   private rafId = 0;
+  private isRunning = false;
   private lastTimestamp = 0;
   private unbindInput: (() => void) | null = null;
   private unbindResize: (() => void) | null = null;
+  private unbindHide: (() => void) | null = null;
+  private gameOverInterstitialTimer: ReturnType<typeof setTimeout> | null = null;
 
   private phase: GamePhase = 'playing';
   private shopReturnPhase: 'playing' | 'game_over' = 'playing';
@@ -50,22 +55,30 @@ export class GameEngine {
   private displayScore = 0;
   private isNewBest = false;
   private maxLevelReached = 0;
+  private watermelonsMerged = 0;
   private runCoinsEarned = 0;
   private doubleCoinsClaimed = false;
 
   private aimX = VIRTUAL_W * 0.5;
   private isDraggingDrop = false;
+  private cancelDropHover = false;
   private dropCooldown = 0;
   private currentLevel = 0;
   private currentIsRainbow = false;
   private nextLevel = 1;
+  private runDropsCount = 0;
+  private needsLandingSnapshot = false;
 
   private comboCount = 0;
   private comboTimer = 0;
   private dangerTimer = 0;
   private lastWarningBeepSec = 0;
   private reviveSafeTimer = 0;
+  private reviveSweepTimer = 0;
   private revivesUsed = 0;
+  private hitstopTimer = 0;
+  private firstWatermelonBannerTimer = 0;
+  private pendingResumeSnapshot: PersistedRunSnapshot | null = null;
 
   private shakeVisualTimer = 0;
   private flashAlpha = 0;
@@ -80,6 +93,7 @@ export class GameEngine {
     this.adapter = adapter;
     this.adManager = adManager;
     this.store = new GameStore(adapter);
+    this.renderer = new GameRenderer((w, h) => this.adapter.createOffscreenCanvas(w, h));
 
     const canvas = adapter.getCanvas();
     const ctx = canvas.getContext('2d');
@@ -89,17 +103,31 @@ export class GameEngine {
     this.ctx = ctx;
 
     this.handleResize();
-    this.startNewRun(false);
+    this.startNewRun(false, false);
+
+    const savedRun = this.store.loadRunSnapshot();
+    if (savedRun) {
+      this.pendingResumeSnapshot = savedRun;
+      this.phase = 'resume_prompt';
+    }
   }
 
   public start(): void {
+    if (this.isRunning) return;
+    this.isRunning = true;
+
     this.unbindResize = this.adapter.onResize(() => this.handleResize());
+    this.unbindHide = this.adapter.onHide(() => {
+      this.persistRunSnapshot(true);
+      this.store.flush();
+    });
     this.unbindInput = this.adapter.bindPointerEvents({
       onDown: (x, y) => this.onPointerDown(x, y),
       onMove: (x, y) => this.onPointerMove(x, y),
       onUp: (x, y) => this.onPointerUp(x, y),
       onCancel: () => {
         this.isDraggingDrop = false;
+        this.cancelDropHover = false;
       },
     });
 
@@ -110,14 +138,30 @@ export class GameEngine {
   }
 
   public destroy(): void {
-    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.isRunning = false;
+    if (this.rafId) {
+      this.adapter.cancelFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (this.gameOverInterstitialTimer !== null) {
+      clearTimeout(this.gameOverInterstitialTimer);
+      this.gameOverInterstitialTimer = null;
+    }
     this.unbindInput?.();
+    this.unbindInput = null;
     this.unbindResize?.();
+    this.unbindResize = null;
+    this.unbindHide?.();
+    this.unbindHide = null;
+    this.persistRunSnapshot(true);
+    this.store.flush();
     this.adManager.hideBanner();
+    this.adapter.destroy();
   }
 
   public handleResize(): void {
     const vp = this.adapter.getViewport();
+    const insets = this.adapter.getSafeAreaInsets();
     const canvas = this.adapter.getCanvas();
     canvas.width = Math.round(vp.width * vp.pixelRatio);
     canvas.height = Math.round(vp.height * vp.pixelRatio);
@@ -126,7 +170,7 @@ export class GameEngine {
       canvas.style.height = `${vp.height}px`;
     }
     this.ctx.setTransform(vp.pixelRatio, 0, 0, vp.pixelRatio, 0, 0);
-    this.transform = this.renderer.computeTransform(vp.width, vp.height);
+    this.transform = this.renderer.computeTransform(vp.width, vp.height, insets);
   }
 
   private createInitialProps(): Record<PropType, RunPropState> {
@@ -138,7 +182,15 @@ export class GameEngine {
     };
   }
 
-  public startNewRun(trackEvent = true): void {
+  public startNewRun(trackEvent = true, clearSnapshot = true): void {
+    if (this.gameOverInterstitialTimer !== null) {
+      clearTimeout(this.gameOverInterstitialTimer);
+      this.gameOverInterstitialTimer = null;
+    }
+    if (clearSnapshot) {
+      this.store.clearRunSnapshot();
+    }
+    this.pendingResumeSnapshot = null;
     this.phase = 'playing';
     this.pendingPropModal = null;
     this.fruits = [];
@@ -150,22 +202,29 @@ export class GameEngine {
     this.displayScore = 0;
     this.isNewBest = false;
     this.maxLevelReached = 0;
+    this.watermelonsMerged = 0;
     this.runCoinsEarned = 0;
     this.doubleCoinsClaimed = false;
 
     this.aimX = VIRTUAL_W * 0.5;
     this.isDraggingDrop = false;
+    this.cancelDropHover = false;
     this.dropCooldown = 0;
     this.currentLevel = this.rollNextDropLevel();
     this.currentIsRainbow = false;
     this.nextLevel = this.rollNextDropLevel();
+    this.runDropsCount = 0;
+    this.needsLandingSnapshot = false;
 
     this.comboCount = 0;
     this.comboTimer = 0;
     this.dangerTimer = 0;
     this.lastWarningBeepSec = 0;
     this.reviveSafeTimer = 0;
+    this.reviveSweepTimer = 0;
     this.revivesUsed = 0;
+    this.hitstopTimer = 0;
+    this.firstWatermelonBannerTimer = 0;
     this.props = this.createInitialProps();
 
     if (trackEvent) {
@@ -240,10 +299,11 @@ export class GameEngine {
       return;
     }
 
-    // 3. 正常游戏模式：仅在容器及投放区按下才触发拖动瞄准
+    // 3. 正常游戏模式：容器及投放区任意高度按下均可平滑拖动瞄准，防止手指遮挡顶部视野
     if (this.phase === 'playing') {
-      if (y >= 74 && y <= JAR_RECT.bottom + 8 && x >= JAR_RECT.left - 14 && x <= JAR_RECT.right + 14) {
+      if (y >= CANCEL_DROP_Y && y <= JAR_RECT.bottom + 14 && x >= 0 && x <= VIRTUAL_W) {
         this.isDraggingDrop = true;
+        this.cancelDropHover = false;
         this.aimX = this.clampAimX(x);
       }
     }
@@ -252,19 +312,52 @@ export class GameEngine {
   private onPointerMove(clientX: number, clientY: number): void {
     if (this.adManager.isBusy() || this.phase !== 'playing') return;
     const { x, y } = this.toVirtual(clientX, clientY);
-    if (this.isDraggingDrop || (y >= 74 && y <= JAR_RECT.bottom)) {
+    if (this.isDraggingDrop) {
+      this.aimX = this.clampAimX(x);
+      this.cancelDropHover = y < CANCEL_DROP_Y;
+    } else if (y >= CANCEL_DROP_Y && y <= JAR_RECT.bottom) {
       this.aimX = this.clampAimX(x);
     }
   }
 
   private onPointerUp(clientX: number, clientY: number): void {
-    if (this.adManager.isBusy() || !this.isDraggingDrop) return;
+    const wasDragging = this.isDraggingDrop;
     this.isDraggingDrop = false;
+    this.cancelDropHover = false;
+    if (this.adManager.isBusy() || !wasDragging) return;
     if (this.phase !== 'playing') return;
 
-    const { x } = this.toVirtual(clientX, clientY);
+    const { x, y } = this.toVirtual(clientX, clientY);
+    if (y < CANCEL_DROP_Y) {
+      this.adapter.playSound('button');
+      this.showToast('⬆️ 已取消本次投放');
+      return;
+    }
     this.aimX = this.clampAimX(x);
     this.tryDropCurrentFruit();
+  }
+
+  private computeLandingPreviewY(): number | null {
+    if (this.phase !== 'playing' || this.dropCooldown > 0 || this.cancelDropHover) {
+      return null;
+    }
+    const r = this.currentIsRainbow ? 25 : TIER_RADII[this.currentLevel];
+    let minContactY = JAR_RECT.bottom - r;
+
+    for (let i = 0; i < this.fruits.length; i++) {
+      const f = this.fruits[i];
+      const dx = this.aimX - f.x;
+      const sumR = r + f.radius;
+      if (Math.abs(dx) < sumR) {
+        const dy = Math.sqrt(sumR * sumR - dx * dx);
+        const contactY = f.y - dy;
+        if (contactY < minContactY) {
+          minContactY = contactY;
+        }
+      }
+    }
+
+    return Math.max(DROPPER_Y + r * 0.5, minContactY);
   }
 
   private tryDropCurrentFruit(): void {
@@ -282,6 +375,13 @@ export class GameEngine {
 
     this.adapter.playSound('drop');
     this.adapter.vibrate('light');
+
+    this.runDropsCount += 1;
+    if (!this.store.getData().hasCompletedTutorial && this.runDropsCount >= 2) {
+      this.store.markTutorialCompleted();
+    }
+    this.needsLandingSnapshot = true;
+    this.persistRunSnapshot(false);
 
     this.dropCooldown = DROP_COOLDOWN_SEC;
     this.currentIsRainbow = false;
@@ -310,6 +410,9 @@ export class GameEngine {
       currentLevel: this.currentLevel,
       currentIsRainbow: this.currentIsRainbow,
       nextLevel: this.nextLevel,
+      comboCount: this.comboCount,
+      comboTimer: this.comboTimer,
+      watermelonsMerged: this.watermelonsMerged,
     };
   }
 
@@ -350,6 +453,22 @@ export class GameEngine {
     // 锤子模式取消（不扣除已持有的锤子次数）
     if (id === 'hammer_cancel') {
       this.phase = 'playing';
+      this.showToast('🔨 已取消敲除，道具次数未消耗');
+      return;
+    }
+
+    // 断点续局选择弹窗
+    if (id === 'resume_continue') {
+      if (this.pendingResumeSnapshot) {
+        this.restoreRunSnapshot(this.pendingResumeSnapshot);
+      } else {
+        this.phase = 'playing';
+      }
+      return;
+    }
+    if (id === 'resume_new_game') {
+      this.startNewRun(true, true);
+      this.showToast('🔄 已开始新的一局');
       return;
     }
 
@@ -461,9 +580,8 @@ export class GameEngine {
       if (propId === 'hammer') {
         // 锤子进入选目标模式，实际砸碎时才扣除 freeLeft
         this.phase = 'hammer_target';
-      } else {
+      } else if (this.activateInstantProp(propId)) {
         pState.freeLeft -= 1;
-        this.activateInstantProp(propId);
       }
       return;
     }
@@ -474,6 +592,13 @@ export class GameEngine {
   }
 
   private async acquirePropViaAd(propId: PropType): Promise<void> {
+    if (propId === 'rainbow' && this.currentIsRainbow) {
+      this.pendingPropModal = null;
+      this.phase = 'playing';
+      this.showToast('🌈 当前已经装填了万能彩球！');
+      return;
+    }
+
     const rule = AD_CONFIG.props[propId];
     const pState = this.props[propId];
     if (pState.adUsed >= rule.maxAdUsesPerRun) {
@@ -484,7 +609,7 @@ export class GameEngine {
     const scene = `prop_${propId}` as RewardedAdScene;
     const res = await this.adManager.showRewardedVideo(scene, `免费使用【${rule.label}】1 次`);
     if (!res.rewarded) {
-      this.showToast(res.message || '完整观看视频即可免费领取道具');
+      this.showAdFailureToast(res, '完整观看视频即可免费领取道具');
       return;
     }
 
@@ -503,6 +628,13 @@ export class GameEngine {
   }
 
   private acquirePropViaCoins(propId: PropType): void {
+    if (propId === 'rainbow' && this.currentIsRainbow) {
+      this.pendingPropModal = null;
+      this.phase = 'playing';
+      this.showToast('🌈 当前已经装填了万能彩球！');
+      return;
+    }
+
     const rule = AD_CONFIG.props[propId];
     if (!this.store.spendCoins(rule.coinCost)) {
       this.showToast('金币不足，可以看视频免费使用哦！');
@@ -522,21 +654,30 @@ export class GameEngine {
     }
   }
 
-  private activateInstantProp(propId: PropType): void {
+  private activateInstantProp(propId: PropType): boolean {
     if (propId === 'rainbow') {
+      if (this.currentIsRainbow) {
+        this.showToast('🌈 当前已经装填了万能彩球！');
+        return false;
+      }
       this.currentIsRainbow = true;
       this.aimX = this.clampAimX(this.aimX);
       this.adapter.playSound('unlock');
       this.adapter.vibrate('medium');
       this.showToast('🌈 万能彩球已装填！碰谁升级谁');
-    } else if (propId === 'shake') {
+      return true;
+    }
+    if (propId === 'shake') {
       this.physics.applyShakeImpulse(this.fruits);
       this.shakeVisualTimer = 0.5;
       this.adapter.playSound('shake');
       this.adapter.vibrate('heavy');
+      this.persistRunSnapshot(false);
       this.showToast('📳 摇一摇！触发连锁滚动');
-    } else if (propId === 'undo') {
-      if (!this.lastSnapshot) return;
+      return true;
+    }
+    if (propId === 'undo') {
+      if (!this.lastSnapshot) return false;
       const snap = this.lastSnapshot;
       this.fruits = snap.fruits.map((sf) => {
         const b = this.physics.createFruit(sf.level, sf.x, sf.y, {
@@ -556,12 +697,19 @@ export class GameEngine {
       this.currentLevel = snap.currentLevel;
       this.currentIsRainbow = snap.currentIsRainbow;
       this.nextLevel = snap.nextLevel;
+      this.comboCount = snap.comboCount;
+      this.comboTimer = snap.comboTimer;
+      this.watermelonsMerged = snap.watermelonsMerged;
+      this.aimX = this.clampAimX(this.aimX);
       this.lastSnapshot = null;
       this.dangerTimer = 0;
       this.adapter.playSound('undo');
       this.adapter.vibrate('light');
+      this.persistRunSnapshot(false);
       this.showToast('↩️ 已撤回上一次投放');
+      return true;
     }
+    return false;
   }
 
   private executeHammerOnFruit(target: FruitBody): void {
@@ -582,6 +730,7 @@ export class GameEngine {
     this.shakeVisualTimer = 0.22;
     this.adapter.playSound('hammer');
     this.adapter.vibrate('heavy');
+    this.persistRunSnapshot(false);
   }
 
   private async handleReviveWatchAd(): Promise<void> {
@@ -595,7 +744,7 @@ export class GameEngine {
       `清空上方危险水果 + ${AD_CONFIG.revive.safeSeconds}秒无敌护盾`,
     );
     if (!res.rewarded) {
-      this.showToast(res.message || '未完整观看视频，暂未复活');
+      this.showAdFailureToast(res, '未完整观看视频，暂未复活');
       return;
     }
 
@@ -630,7 +779,7 @@ export class GameEngine {
           ? '#FDE047'
           : theme.items[Math.max(0, Math.min(10, f.level))].baseColor;
         bonusScore += f.isRainbow ? 20 : TIER_SCORES[Math.max(0, Math.min(10, f.level))];
-        this.spawnBurstParticles(f.x, f.y, color, f.radius, 12);
+        this.spawnBurstParticles(f.x, f.y, color, f.radius, 14);
       } else {
         f.inDanger = false;
         remaining.push(f);
@@ -645,11 +794,14 @@ export class GameEngine {
 
     this.dangerTimer = 0;
     this.reviveSafeTimer = AD_CONFIG.revive.safeSeconds;
+    this.reviveSweepTimer = 0.65;
     this.flashColor = '#FEF08A';
     this.flashAlpha = 0.65;
+    this.shakeVisualTimer = 0.25;
     this.phase = 'playing';
     this.adapter.playSound('revive');
     this.adapter.vibrate('heavy');
+    this.persistRunSnapshot(false);
     this.showToast(`✨ 复活成功！已清除 ${toRemove.size} 个危险水果`);
   }
 
@@ -659,8 +811,10 @@ export class GameEngine {
     this.runCoinsEarned = Math.max(15, Math.floor(this.score / 25));
     this.doubleCoinsClaimed = false;
 
+    this.store.clearRunSnapshot();
     this.store.addCoins(this.runCoinsEarned);
     this.store.recordGameComplete();
+    this.store.flush();
     this.adapter.playSound('gameover');
 
     this.adManager.track('game_over', {
@@ -668,11 +822,16 @@ export class GameEngine {
       bestScore: this.store.getData().bestScore,
       revivesUsed: this.revivesUsed,
       maxLevel: this.maxLevelReached,
+      watermelonsMerged: this.watermelonsMerged,
     });
 
     // 延迟少许尝试触发符合频控的局间插屏广告
-    setTimeout(() => {
-      if (this.phase === 'game_over') {
+    if (this.gameOverInterstitialTimer !== null) {
+      clearTimeout(this.gameOverInterstitialTimer);
+    }
+    this.gameOverInterstitialTimer = setTimeout(() => {
+      this.gameOverInterstitialTimer = null;
+      if (this.isRunning && this.phase === 'game_over') {
         void this.adManager.maybeShowGameOverInterstitial();
       }
     }, 450);
@@ -685,12 +844,13 @@ export class GameEngine {
       `额外领取 +${this.runCoinsEarned} 金币（双倍结算）`,
     );
     if (!res.rewarded) {
-      this.showToast(res.message || '完整观看视频才能领取双倍金币哦');
+      this.showAdFailureToast(res, '完整观看视频才能领取双倍金币哦');
       return;
     }
 
     this.doubleCoinsClaimed = true;
     this.store.addCoins(this.runCoinsEarned);
+    this.store.flush();
     this.adapter.playSound('coin');
     this.adapter.vibrate('medium');
     this.spawnConfetti(VIRTUAL_W * 0.5, 360, 26);
@@ -705,11 +865,12 @@ export class GameEngine {
       `解锁【${theme.name}】主题进度 (${currentProg + 1}/${theme.unlockAdsRequired})`,
     );
     if (!res.rewarded) {
-      this.showToast(res.message || '完整观看视频可累计皮肤解锁进度');
+      this.showAdFailureToast(res, '完整观看视频可累计皮肤解锁进度');
       return;
     }
 
     const result = this.store.incrementThemeAdProgress(themeId, theme.unlockAdsRequired);
+    this.store.flush();
     if (result.unlocked) {
       this.adapter.playSound('unlock');
       this.adapter.vibrate('heavy');
@@ -729,6 +890,7 @@ export class GameEngine {
       return;
     }
     this.store.unlockTheme(themeId);
+    this.store.flush();
     this.adapter.playSound('unlock');
     this.adapter.vibrate('heavy');
     this.spawnConfetti(VIRTUAL_W * 0.5, 340, 30);
@@ -756,7 +918,113 @@ export class GameEngine {
     this.toastTimer = 2.4;
   }
 
+  private showAdFailureToast(res: RewardedAdResult, abandonedMsg: string): void {
+    if (res.reason === 'abandoned') {
+      this.showToast(res.message || abandonedMsg);
+      return;
+    }
+    if (res.reason === 'busy') {
+      this.showToast(res.message || '广告正在加载中，请稍候');
+      return;
+    }
+    this.showToast('广告暂未准备好，请稍后再试');
+  }
+
+  private persistRunSnapshot(immediate: boolean): void {
+    if (this.phase === 'game_over' || this.phase === 'resume_prompt') return;
+    if (this.fruits.length === 0) {
+      this.store.clearRunSnapshot();
+      return;
+    }
+
+    const snap: PersistedRunSnapshot = {
+      version: 1,
+      savedAt: Date.now(),
+      fruits: this.fruits.map((f) => ({
+        level: f.level,
+        isRainbow: f.isRainbow,
+        x: Math.round(f.x * 10) / 10,
+        y: Math.round(f.y * 10) / 10,
+        radius: f.radius,
+        angle: Math.round(f.angle * 100) / 100,
+      })),
+      score: this.score,
+      currentLevel: this.currentLevel,
+      currentIsRainbow: this.currentIsRainbow,
+      nextLevel: this.nextLevel,
+      maxLevelReached: this.maxLevelReached,
+      revivesUsed: this.revivesUsed,
+      watermelonsMerged: this.watermelonsMerged,
+      runCoinsEarned: this.runCoinsEarned,
+      dropsCount: this.runDropsCount,
+      props: {
+        hammer: { ...this.props.hammer },
+        rainbow: { ...this.props.rainbow },
+        shake: { ...this.props.shake },
+        undo: { ...this.props.undo },
+      },
+    };
+    this.store.saveRunSnapshot(snap, immediate);
+  }
+
+  private restoreRunSnapshot(snap: PersistedRunSnapshot): void {
+    this.pendingResumeSnapshot = null;
+    this.lastSnapshot = null;
+    this.particles = [];
+    this.floatingTexts = [];
+
+    this.fruits = snap.fruits.map((sf) => {
+      const rx = Math.max(
+        JAR_RECT.left + sf.radius + 1,
+        Math.min(JAR_RECT.right - sf.radius - 1, sf.x),
+      );
+      const ry = Math.max(JAR_RECT.top + 8, Math.min(JAR_RECT.bottom - sf.radius - 1, sf.y));
+      const body = this.physics.createFruit(sf.level, rx, ry, {
+        isRainbow: sf.isRainbow,
+        vx: 0,
+        vy: 0,
+        hasCollided: true,
+      });
+      body.angle = sf.angle;
+      body.angularVel = 0;
+      body.age = 2.0;
+      return body;
+    });
+
+    this.score = snap.score;
+    this.displayScore = snap.score;
+    this.isNewBest = snap.score > 0 && snap.score >= this.store.getData().bestScore;
+    this.maxLevelReached = snap.maxLevelReached;
+    this.watermelonsMerged = snap.watermelonsMerged;
+    this.runCoinsEarned = snap.runCoinsEarned;
+    this.currentLevel = snap.currentLevel;
+    this.currentIsRainbow = snap.currentIsRainbow;
+    this.nextLevel = snap.nextLevel;
+    this.revivesUsed = snap.revivesUsed;
+    this.runDropsCount = snap.dropsCount;
+    this.props = {
+      hammer: { ...snap.props.hammer },
+      rainbow: { ...snap.props.rainbow },
+      shake: { ...snap.props.shake },
+      undo: { ...snap.props.undo },
+    };
+
+    this.comboCount = 0;
+    this.comboTimer = 0;
+    this.dangerTimer = 0;
+    this.lastWarningBeepSec = 0;
+    this.reviveSafeTimer = 1.2;
+    this.reviveSweepTimer = 0;
+    this.hitstopTimer = 0;
+    this.firstWatermelonBannerTimer = 0;
+    this.dropCooldown = 0;
+    this.aimX = this.clampAimX(VIRTUAL_W * 0.5);
+    this.phase = 'playing';
+    this.showToast('📂 已恢复上次对局进度');
+  }
+
   private loop = (): void => {
+    if (!this.isRunning) return;
     const now = Date.now();
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
     this.lastTimestamp = now;
@@ -764,7 +1032,9 @@ export class GameEngine {
     this.update(dt);
     this.renderFrame();
 
-    this.rafId = requestAnimationFrame(this.loop);
+    if (this.isRunning) {
+      this.rafId = this.adapter.requestFrame(this.loop);
+    }
   };
 
   private update(dt: number): void {
@@ -772,6 +1042,10 @@ export class GameEngine {
     if (this.toastTimer > 0) this.toastTimer = Math.max(0, this.toastTimer - dt);
     if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.8);
     if (this.shakeVisualTimer > 0) this.shakeVisualTimer = Math.max(0, this.shakeVisualTimer - dt);
+    if (this.reviveSweepTimer > 0) this.reviveSweepTimer = Math.max(0, this.reviveSweepTimer - dt);
+    if (this.firstWatermelonBannerTimer > 0) {
+      this.firstWatermelonBannerTimer = Math.max(0, this.firstWatermelonBannerTimer - dt);
+    }
 
     // 平滑跳分动画
     if (this.displayScore < this.score) {
@@ -787,6 +1061,12 @@ export class GameEngine {
     const physicsActive = this.phase === 'playing' && !this.adManager.isBusy();
     if (!physicsActive) return;
 
+    // 极短高阶合成顿帧（Hitstop）：保留粒子/飘字动画，短暂冻结刚体步进增强打击感
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
     if (this.dropCooldown > 0) this.dropCooldown = Math.max(0, this.dropCooldown - dt);
     if (this.reviveSafeTimer > 0) this.reviveSafeTimer = Math.max(0, this.reviveSafeTimer - dt);
     if (this.comboTimer > 0) {
@@ -797,6 +1077,14 @@ export class GameEngine {
     const merges = this.physics.step(this.fruits, dt);
     if (merges.length > 0) {
       this.processMerges(merges);
+    }
+
+    if (this.needsLandingSnapshot && this.fruits.length > 0) {
+      const latest = this.fruits[this.fruits.length - 1];
+      if (latest.hasCollided) {
+        this.needsLandingSnapshot = false;
+        this.persistRunSnapshot(false);
+      }
     }
 
     // 警戒线检测
@@ -822,9 +1110,11 @@ export class GameEngine {
         this.addScore(bonus);
         this.store.addCoins(60);
         this.store.recordWatermelon();
+        this.watermelonsMerged += 1;
         this.flashColor = '#FEF08A';
         this.flashAlpha = 0.7;
         this.shakeVisualTimer = 0.45;
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.05);
         this.adapter.playSound('megaMerge');
         this.adapter.vibrate('heavy');
         this.spawnConfetti(m.x, m.y, 44);
@@ -872,23 +1162,37 @@ export class GameEngine {
 
       if (m.targetLevel === 10) {
         // 首次/每次合成大西瓜（或太阳/梦幻蛋糕）庆祝奖励！
+        if (this.watermelonsMerged === 0) {
+          this.firstWatermelonBannerTimer = 2.8;
+        }
         this.store.addCoins(50);
         this.store.recordWatermelon();
+        this.watermelonsMerged += 1;
         this.flashColor = '#FFFBEB';
         this.flashAlpha = 0.55;
         this.shakeVisualTimer = 0.35;
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.048);
         this.adapter.playSound('megaMerge');
         this.adapter.vibrate('heavy');
         this.spawnConfetti(clampedX, clampedY, 40);
         this.showToast(`🏆 合成【${targetDef.name}】！奖励 +50 金币！`);
       } else {
+        if (m.targetLevel >= 8) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.036);
+          this.shakeVisualTimer = Math.max(this.shakeVisualTimer, 0.16);
+        }
         this.adapter.playSound('merge', m.targetLevel + Math.min(3, this.comboCount - 1));
-        this.adapter.vibrate(m.targetLevel >= 5 ? 'medium' : 'light');
+        if (this.comboCount >= 3 || m.targetLevel >= 6) {
+          this.adapter.vibrate('medium');
+        } else if (m.targetLevel >= 2) {
+          this.adapter.vibrate('light');
+        }
       }
     }
 
     this.fruits = this.fruits.filter((f) => !removedIds.has(f.id));
     this.fruits.push(...spawned);
+    this.persistRunSnapshot(false);
   }
 
   private checkDangerLine(dt: number): void {
@@ -1061,6 +1365,8 @@ export class GameEngine {
       floatingTexts: this.floatingTexts,
       aimX: this.aimX,
       canDrop: this.dropCooldown <= 0,
+      landingPreviewY: this.computeLandingPreviewY(),
+      cancelDropHover: this.cancelDropHover,
       currentLevel: this.currentLevel,
       currentIsRainbow: this.currentIsRainbow,
       nextLevel: this.nextLevel,
@@ -1068,6 +1374,8 @@ export class GameEngine {
       comboTimer: this.comboTimer,
       dangerTimer: this.dangerTimer,
       reviveSafeTimer: this.reviveSafeTimer,
+      reviveMaxSafeSeconds: AD_CONFIG.revive.safeSeconds,
+      reviveSweepTimer: this.reviveSweepTimer,
       revivesUsed: this.revivesUsed,
       maxRevives: AD_CONFIG.revive.maxPerRun,
       maxLevelReached: this.maxLevelReached,
@@ -1079,6 +1387,12 @@ export class GameEngine {
       shakeVisualTimer: this.shakeVisualTimer,
       flashAlpha: this.flashAlpha,
       flashColor: this.flashColor,
+      firstWatermelonBannerTimer: this.firstWatermelonBannerTimer,
+      adLoading: this.adManager.isLoadingAd(),
+      tutorialDropsLeft: save.hasCompletedTutorial ? 0 : Math.max(0, 2 - this.runDropsCount),
+      resumeSnapshotScore: this.pendingResumeSnapshot?.score ?? 0,
+      resumeSnapshotFruitCount: this.pendingResumeSnapshot?.fruits.length ?? 0,
+      resumeSnapshotMaxLevel: this.pendingResumeSnapshot?.maxLevelReached ?? 0,
       elapsed: this.elapsed,
       toastText: this.toastText,
       toastTimer: this.toastTimer,

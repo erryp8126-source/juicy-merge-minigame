@@ -95,6 +95,34 @@ export interface BoardSnapshot {
   currentLevel: number;
   currentIsRainbow: boolean;
   nextLevel: number;
+  comboCount: number;
+  comboTimer: number;
+  watermelonsMerged: number;
+}
+
+export interface PersistedFruitData {
+  level: number;
+  isRainbow: boolean;
+  x: number;
+  y: number;
+  radius: number;
+  angle: number;
+}
+
+export interface PersistedRunSnapshot {
+  version: number;
+  savedAt: number;
+  fruits: PersistedFruitData[];
+  score: number;
+  currentLevel: number;
+  currentIsRainbow: boolean;
+  nextLevel: number;
+  maxLevelReached: number;
+  revivesUsed: number;
+  watermelonsMerged: number;
+  runCoinsEarned: number;
+  dropsCount: number;
+  props: Record<PropType, RunPropState>;
 }
 
 export type GamePhase =
@@ -102,6 +130,7 @@ export type GamePhase =
   | 'hammer_target'
   | 'prop_modal'
   | 'revive_prompt'
+  | 'resume_prompt'
   | 'game_over'
   | 'skin_shop';
 
@@ -128,6 +157,7 @@ export interface SaveData {
   muted: boolean;
   totalWatermelons: number;
   totalGames: number;
+  hasCompletedTutorial: boolean;
 }
 
 export interface GameRenderState {
@@ -144,6 +174,8 @@ export interface GameRenderState {
   floatingTexts: FloatingText[];
   aimX: number;
   canDrop: boolean;
+  landingPreviewY: number | null;
+  cancelDropHover: boolean;
   currentLevel: number;
   currentIsRainbow: boolean;
   nextLevel: number;
@@ -151,6 +183,8 @@ export interface GameRenderState {
   comboTimer: number;
   dangerTimer: number;
   reviveSafeTimer: number;
+  reviveMaxSafeSeconds: number;
+  reviveSweepTimer: number;
   revivesUsed: number;
   maxRevives: number;
   maxLevelReached: number;
@@ -162,10 +196,16 @@ export interface GameRenderState {
   shakeVisualTimer: number;
   flashAlpha: number;
   flashColor: string;
+  firstWatermelonBannerTimer: number;
+  adLoading: boolean;
+  tutorialDropsLeft: number;
+  resumeSnapshotScore: number;
+  resumeSnapshotFruitCount: number;
+  resumeSnapshotMaxLevel: number;
   elapsed: number;
   toastText: string;
   toastTimer: number;
-  unlockedThemes: ThemeId[];
-  themeAdProgress: Record<ThemeId, number>;
+  unlockedThemes: readonly ThemeId[];
+  themeAdProgress: Readonly<Record<ThemeId, number>>;
   platformName: 'wechat' | 'douyin' | 'web';
 }

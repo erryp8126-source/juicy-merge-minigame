@@ -6,6 +6,7 @@ import type {
   InterstitialResult,
   PointerHandlers,
   RewardedAdResult,
+  SafeAreaInsets,
   SoundEffectName,
   ViewportInfo,
 } from './types';
@@ -47,6 +48,10 @@ export class WebPlatformAdapter implements IPlatformAdapter {
       safeAreaTop: 0,
       safeAreaBottom: 0,
     };
+  }
+
+  public getSafeAreaInsets(): SafeAreaInsets {
+    return { top: 0, bottom: 0 };
   }
 
   public bindPointerEvents(handlers: PointerHandlers): () => void {
@@ -110,6 +115,39 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     return () => window.removeEventListener('resize', callback);
   }
 
+  public onHide(callback: () => void): () => void {
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        callback();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('pagehide', callback);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('pagehide', callback);
+    };
+  }
+
+  public requestFrame(callback: () => void): number {
+    return window.requestAnimationFrame(callback);
+  }
+
+  public cancelFrame(id: number): void {
+    window.cancelAnimationFrame(id);
+  }
+
+  public createOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null {
+    try {
+      const off = document.createElement('canvas');
+      off.width = Math.max(1, Math.round(width));
+      off.height = Math.max(1, Math.round(height));
+      return off;
+    } catch {
+      return null;
+    }
+  }
+
   public getStorageItem(key: string): string | null {
     try {
       return window.localStorage.getItem(key);
@@ -126,10 +164,25 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     }
   }
 
+  public removeStorageItem(key: string): void {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   public vibrate(style: 'light' | 'medium' | 'heavy'): void {
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      const ms = style === 'light' ? 12 : style === 'medium' ? 24 : 42;
-      navigator.vibrate(ms);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        if (style === 'heavy') {
+          navigator.vibrate([45, 30, 65]);
+        } else {
+          navigator.vibrate(style === 'light' ? 12 : 24);
+        }
+      }
+    } catch {
+      // ignore vibrate errors
     }
   }
 
@@ -179,5 +232,9 @@ export class WebPlatformAdapter implements IPlatformAdapter {
 
   public trackEventRaw(_event: AnalyticsEvent): void {
     // Web 模式下由 AdManager 订阅并展示在 IAA 调试台中
+  }
+
+  public destroy(): void {
+    this.adBridge.setBannerVisible(false);
   }
 }

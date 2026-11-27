@@ -1,10 +1,10 @@
 {
   "setting": {
     "urlCheck": true,
-    "es6": true,
+    "es6": false,
     "postcss": false,
-    "minified": true
+    "minified": false
   },
   "appid": "testAppId",
-  "projectname": "juicy-merge-douyin"
+  "projectname": "元气大西瓜"
 }
