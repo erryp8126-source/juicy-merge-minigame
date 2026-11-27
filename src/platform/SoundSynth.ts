@@ -94,7 +94,8 @@ export class WebSoundSynth {
         break;
       }
       case 'warning': {
-        this.tone(ctx, 'square', 440, 380, now, 0.09, 0.07);
+        const step = Math.max(0, Math.min(2, Math.floor(pitchStep)));
+        this.tone(ctx, 'square', 440 + step * 110, 380 + step * 100, now, 0.09, 0.07 + step * 0.02);
         break;
       }
       case 'gameover': {

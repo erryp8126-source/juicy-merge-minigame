@@ -117,6 +117,10 @@ export class GameRenderer {
 
   private dangerVignetteGrad: CanvasGradient | null = null;
 
+  private cachedSavedAt = -1;
+  private cachedSavedAgoBucket = -1;
+  private cachedSavedAgoText = '刚刚';
+
   constructor(createOffscreenCanvas?: OffscreenCanvasFactory) {
     this.createOffscreenCanvas = createOffscreenCanvas;
   }
@@ -193,21 +197,21 @@ export class GameRenderer {
     this.drawParticlesAndTexts(ctx, state);
     ctx.restore();
 
-    // 6. 新手瓶口轻引导（前 1~2 次投放可见，完成后淡出）
-    if (state.tutorialDropsLeft > 0 && state.phase === 'playing' && !state.cancelDropHover) {
-      this.drawTutorialHint(ctx, state.tutorialDropsLeft, state.elapsed);
-    }
-
-    // 7. 首次合成大西瓜祝贺横幅
+    // 6. 首次合成大西瓜祝贺横幅
     if (state.firstWatermelonBannerTimer > 0 && state.phase === 'playing') {
       this.drawFirstWatermelonBanner(ctx, theme, state.firstWatermelonBannerTimer);
     }
 
-    // 8. 合成进化链预览条（离屏底图 + 当前投放/最高阶高亮）
+    // 7. 合成进化链预览条（离屏底图 + 当前投放/最高阶高亮）
     this.drawEvolutionChain(ctx, theme, state.maxLevelReached, state.currentLevel, state.currentIsRainbow, state.elapsed);
 
-    // 9. 底部 4 大商业化道具栏
+    // 8. 底部 4 大商业化道具栏
     this.drawPropBar(ctx, theme, state);
+
+    // 9. 非阻断式 4 步新手引导（置于容器与道具栏之上，仅跳过按钮接收点击）
+    if (state.tutorialStep < 4 && state.phase === 'playing' && !state.cancelDropHover) {
+      this.drawTutorialHint(ctx, theme, state);
+    }
 
     // 10. 底部 Banner 广告安全预留区
     this.drawBannerSafeArea(ctx, theme, state.platformName);
@@ -466,12 +470,17 @@ export class GameRenderer {
 
     // 右侧：取消投放警告 / 连击 / 安全护盾 / 操作提示胶囊
     if (state.cancelDropHover) {
-      this.drawCard(ctx, 250, 74, 144, 34, 17, 'rgba(239, 68, 68, 0.94)', '#FECACA');
+      const warnPulse = 1 + Math.sin(state.elapsed * 14) * 0.035;
+      ctx.save();
+      ctx.translate(272, 91);
+      ctx.scale(warnPulse, warnPulse);
+      this.drawCard(ctx, -124, -19, 248, 38, 19, 'rgba(220, 38, 38, 0.96)', '#FDE047');
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `800 12px ${FONT_FAMILY}`;
+      ctx.font = `800 13px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('⬆️ 松手取消投放', 322, 91.5);
+      ctx.fillText('⬆️ 松手取消投放（不掉落）', 0, 0.5);
+      ctx.restore();
     } else if (state.reviveSafeTimer > 0) {
       this.drawCard(ctx, 250, 74, 144, 34, 17, 'rgba(16, 185, 129, 0.94)', '#A7F3D0');
       ctx.fillStyle = '#FFFFFF';
@@ -510,21 +519,53 @@ export class GameRenderer {
       ctx.fillText('容器内滑动 · 上滑取消', 322, 91.5);
     }
 
-    // 待投放水果（瞄准虚线与落点投影已移至容器底图之后绘制，避免被容器底色遮挡）
+    // 待投放水果（支持取消区缩隐变色 + 松手 ~160ms 弹性回弹动画）
     if (state.canDrop && (state.phase === 'playing' || state.phase === 'prop_modal')) {
+      const dropRadius = state.currentIsRainbow
+        ? 25
+        : theme.items[state.currentLevel].radius;
+      let dropY = DROPPER_Y;
+      let dropScale = 1;
+      let dropAlpha = 1;
+
       if (state.cancelDropHover) {
-        ctx.globalAlpha = 0.42;
+        dropY = DROPPER_Y - 12;
+        dropScale = 0.85;
+        dropAlpha = 0.42;
+      } else if (state.cancelReboundTimer > 0) {
+        const t = Math.max(0, Math.min(1, 1 - state.cancelReboundTimer / 0.16));
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        const easeOutBack = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+        dropY = DROPPER_Y - 12 * (1 - easeOutBack);
+        dropScale = 0.85 + 0.15 * easeOutBack;
+        dropAlpha = 0.42 + 0.58 * Math.min(1, t * 1.4);
       }
+
+      if (state.cancelDropHover) {
+        ctx.strokeStyle = '#EF4444';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash(DASH_HAMMER);
+        ctx.beginPath();
+        ctx.arc(state.aimX, dropY, dropRadius * dropScale + 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash(DASH_NONE);
+      }
+
+      ctx.save();
+      ctx.translate(state.aimX, dropY);
+      ctx.scale(dropScale, dropScale);
+      ctx.globalAlpha = dropAlpha;
       if (state.currentIsRainbow) {
-        this.drawRainbowOrb(ctx, state.aimX, DROPPER_Y, 25, state.elapsed);
+        this.drawRainbowOrb(ctx, 0, 0, 25, state.elapsed);
       } else {
         const curDef = theme.items[state.currentLevel];
         this.drawItemGraphic(
           ctx,
           theme.id,
           curDef,
-          state.aimX,
-          DROPPER_Y,
+          0,
+          0,
           curDef.radius,
           0,
           false,
@@ -534,7 +575,20 @@ export class GameRenderer {
           state.elapsed,
         );
       }
+      ctx.restore();
       ctx.globalAlpha = 1;
+
+      if (state.cancelDropHover) {
+        ctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
+        ctx.beginPath();
+        ctx.arc(state.aimX, dropY, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `900 12px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('✕', state.aimX, dropY + 0.5);
+      }
     }
   }
 
@@ -692,9 +746,14 @@ export class GameRenderer {
     }
 
     const isWarning = state.dangerTimer > 0;
+    const isTutorialHighlight = state.tutorialStep === 2 && state.phase === 'playing';
     const progress = isWarning ? Math.max(0, Math.min(1, state.dangerTimer / DANGER_LIMIT_SEC)) : 0;
-    const flashFreq = 8 + progress * 18;
-    const pulse = isWarning ? 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(state.elapsed * flashFreq)) : 1;
+    const flashFreq = 7 + progress * 25;
+    const pulse = isWarning
+      ? 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(state.elapsed * flashFreq))
+      : isTutorialHighlight
+        ? 0.6 + 0.4 * (0.5 + 0.5 * Math.sin(state.elapsed * 8))
+        : 1;
 
     if (isWarning) {
       if (!this.dangerVignetteGrad) {
@@ -704,18 +763,24 @@ export class GameRenderer {
         g.addColorStop(1, 'rgba(239, 68, 68, 0)');
         this.dangerVignetteGrad = g;
       }
-      ctx.globalAlpha = (0.24 + progress * 0.65) * pulse;
+      ctx.globalAlpha = (0.2 + progress * 0.72) * pulse;
       ctx.fillStyle = this.dangerVignetteGrad;
       ctx.fillRect(JAR_RECT.left + 4, JAR_RECT.top, JAR_RECT.width - 8, DANGER_Y - JAR_RECT.top + 56);
       ctx.globalAlpha = 1;
+    } else if (isTutorialHighlight) {
+      ctx.globalAlpha = 0.25 * pulse;
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(JAR_RECT.left + 8, DANGER_Y - 5, JAR_RECT.width - 16, 10);
+      ctx.globalAlpha = 1;
     }
 
-    ctx.strokeStyle = isWarning
-      ? '#EF4444'
-      : theme.isDark
-        ? 'rgba(165, 180, 252, 0.35)'
-        : 'rgba(220, 96, 64, 0.32)';
-    ctx.lineWidth = isWarning ? 3 : 2;
+    ctx.strokeStyle =
+      isWarning || isTutorialHighlight
+        ? '#EF4444'
+        : theme.isDark
+          ? 'rgba(165, 180, 252, 0.35)'
+          : 'rgba(220, 96, 64, 0.32)';
+    ctx.lineWidth = isWarning || isTutorialHighlight ? 3 : 2;
     ctx.globalAlpha = pulse;
     ctx.setLineDash(DASH_DANGER);
     ctx.beginPath();
@@ -726,8 +791,12 @@ export class GameRenderer {
     ctx.globalAlpha = 1;
 
     if (!isWarning) {
-      ctx.fillStyle = theme.isDark ? 'rgba(165, 180, 252, 0.55)' : 'rgba(180, 100, 50, 0.52)';
-      ctx.font = `600 10px ${FONT_FAMILY}`;
+      ctx.fillStyle = isTutorialHighlight
+        ? '#DC2626'
+        : theme.isDark
+          ? 'rgba(165, 180, 252, 0.55)'
+          : 'rgba(180, 100, 50, 0.52)';
+      ctx.font = `${isTutorialHighlight ? 800 : 600} 10px ${FONT_FAMILY}`;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'bottom';
       ctx.fillText('警戒线', JAR_RECT.right - 10, DANGER_Y - 4);
@@ -763,18 +832,30 @@ export class GameRenderer {
     } else if (state.dangerTimer > 0) {
       const progress = Math.max(0, Math.min(1, state.dangerTimer / DANGER_LIMIT_SEC));
       const remainSec = Math.max(1, Math.ceil(DANGER_LIMIT_SEC - state.dangerTimer));
-      const pillW = 132;
+      const pillW = 136;
       const pillH = 28;
-      const pillX = VIRTUAL_W * 0.5 - pillW * 0.5;
-      const pillY = DANGER_Y - pillH * 0.5;
+      const tickBoost =
+        state.dangerTickPulse > 0 ? Math.sin((1 - state.dangerTickPulse / 0.28) * Math.PI) * 0.16 : 0;
+      const badgeScale = 1 + progress * 0.12 + tickBoost;
 
-      this.drawRoundRect(ctx, pillX, pillY, pillW, pillH, 14);
+      ctx.save();
+      ctx.translate(VIRTUAL_W * 0.5, DANGER_Y);
+      ctx.scale(badgeScale, badgeScale);
+
+      this.drawRoundRect(ctx, -pillW * 0.5, -pillH * 0.5, pillW, pillH, 14);
       ctx.fillStyle = 'rgba(220, 38, 38, 0.94)';
       ctx.fill();
 
       const barRatio = Math.max(0, 1 - progress);
       if (barRatio > 0.02) {
-        this.drawRoundRect(ctx, pillX + 4, pillY + pillH - 5, (pillW - 8) * barRatio, 3, 1.5);
+        this.drawRoundRect(
+          ctx,
+          -pillW * 0.5 + 4,
+          pillH * 0.5 - 5,
+          (pillW - 8) * barRatio,
+          3,
+          1.5,
+        );
         ctx.fillStyle = '#FEF08A';
         ctx.fill();
       }
@@ -783,7 +864,8 @@ export class GameRenderer {
       ctx.font = `900 13px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`⚠️ 危险倒计时 ${remainSec}`, VIRTUAL_W * 0.5, DANGER_Y - 1);
+      ctx.fillText(`⚠️ 危险倒计时 ${remainSec}`, 0, -1);
+      ctx.restore();
     }
 
     if (state.reviveSweepTimer > 0) {
@@ -1390,23 +1472,79 @@ export class GameRenderer {
 
   private drawTutorialHint(
     ctx: CanvasRenderingContext2D,
-    dropsLeft: number,
-    elapsed: number,
+    _theme: ThemeDef,
+    state: GameRenderState,
   ): void {
-    const bw = 248;
-    const bh = 30;
+    const step = state.tutorialStep;
+    if (step >= 4) return;
+
+    let msg = '1/4 左右滑动瞄准，松手下落';
+    let by = JAR_RECT.top + 8;
+    let pointerX = -1;
+
+    if (step === 1) {
+      msg = '2/4 相同水果相撞合成更大水果';
+      by = JAR_RECT.top + 8;
+    } else if (step === 2) {
+      msg = '3/4 堆过红线保持 3 秒会结束';
+      by = DANGER_Y + 14;
+    } else if (step === 3) {
+      const targetProp = state.tutorialHighlightProp ?? 'rainbow';
+      const label = AD_CONFIG.props[targetProp].label;
+      msg = `4/4 点下方【${label}】免费试用`;
+      by = 582;
+      const idx = PROP_ORDER.indexOf(targetProp);
+      if (idx >= 0) {
+        const w = (JAR_RECT.width - 24) / 4;
+        pointerX = JAR_RECT.left + idx * (w + 8) + w * 0.5;
+      }
+    }
+
+    const bob = Math.sin(state.elapsed * 3.5) * 1.8;
+    const bw = 312;
+    const bh = 36;
     const bx = (VIRTUAL_W - bw) * 0.5;
-    const by = JAR_RECT.top + 8 + Math.sin(elapsed * 3.5) * 2;
-    ctx.globalAlpha = dropsLeft >= 2 ? 0.92 : 0.72;
-    this.drawRoundRect(ctx, bx, by, bw, bh, 15);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    const drawY = by + bob;
+
+    ctx.globalAlpha = 0.94;
+    this.drawRoundRect(ctx, bx, drawY, bw, bh, 18);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
     ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = step === 2 ? '#FCA5A5' : step === 3 ? '#FDE047' : 'rgba(255,255,255,0.22)';
+    ctx.stroke();
+
+    if (pointerX >= 0) {
+      const clampPX = Math.max(bx + 24, Math.min(bx + bw - 24, pointerX));
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.beginPath();
+      ctx.moveTo(clampPX - 7, drawY + bh - 1);
+      ctx.lineTo(clampPX + 7, drawY + bh - 1);
+      ctx.lineTo(clampPX, drawY + bh + 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 11.5px ${FONT_FAMILY}`;
-    ctx.textAlign = 'center';
+    ctx.font = `700 12px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('👆 左右滑动瞄准，松手下落（上滑取消）', VIRTUAL_W * 0.5, by + bh * 0.5 + 0.5);
+    ctx.fillText(msg, bx + 14, drawY + bh * 0.5 + 0.5);
+
+    const skipW = 48;
+    const skipH = 24;
+    const skipX = bx + bw - skipW - 8;
+    const skipY = drawY + (bh - skipH) * 0.5;
+    this.drawRoundRect(ctx, skipX, skipY, skipW, skipH, 12);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.fill();
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = `700 11px ${FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('跳过', skipX + skipW * 0.5, skipY + skipH * 0.5 + 0.5);
     ctx.globalAlpha = 1;
+
+    this.registerButton('tutorial_skip', skipX, skipY, skipW, skipH);
   }
 
   private drawFirstWatermelonBanner(
@@ -1647,6 +1785,16 @@ export class GameRenderer {
         // 保持热区可点击，以便不可用道具弹出说明原因的 Toast
         this.registerButton(`prop_${propId}`, x, y, w, h, false);
       }
+
+      if (state.tutorialStep === 3 && state.tutorialHighlightProp === propId && state.phase === 'playing') {
+        const ringPulse = 0.65 + 0.35 * Math.sin(state.elapsed * 9);
+        ctx.globalAlpha = ringPulse;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#FACC15';
+        this.drawRoundRect(ctx, x - 3, y - 3, w + 6, h + 4, 17);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
     }
   }
 
@@ -1676,6 +1824,27 @@ export class GameRenderer {
     ctx.fillText(label, x + w * 0.5, y + h * 0.5);
   }
 
+  private formatSavedAgo(savedAt: number): string {
+    if (!savedAt || savedAt <= 0) return '刚刚';
+    const diffSec = Math.max(0, Math.floor((Date.now() - savedAt) / 1000));
+    const bucket = diffSec < 60 ? 0 : Math.floor(diffSec / 60);
+    if (savedAt === this.cachedSavedAt && bucket === this.cachedSavedAgoBucket) {
+      return this.cachedSavedAgoText;
+    }
+    let text = '刚刚';
+    if (diffSec >= 86400) {
+      text = `${Math.floor(diffSec / 86400)} 天前`;
+    } else if (diffSec >= 3600) {
+      text = `${Math.floor(diffSec / 3600)} 小时前`;
+    } else if (diffSec >= 60) {
+      text = `${Math.floor(diffSec / 60)} 分钟前`;
+    }
+    this.cachedSavedAt = savedAt;
+    this.cachedSavedAgoBucket = bucket;
+    this.cachedSavedAgoText = text;
+    return text;
+  }
+
   private drawResumeModal(
     ctx: CanvasRenderingContext2D,
     theme: ThemeDef,
@@ -1684,65 +1853,69 @@ export class GameRenderer {
     this.drawModalBackdrop(ctx);
 
     const mx = 34;
-    const my = 188;
+    const my = 180;
     const mw = VIRTUAL_W - 68;
-    const mh = 326;
+    const mh = 346;
     this.drawModalShell(ctx, mx, my, mw, mh, '#FFFDF9', '#10B981');
 
     ctx.fillStyle = '#ECFDF5';
     ctx.beginPath();
-    ctx.arc(VIRTUAL_W * 0.5, my + 50, 30, 0, Math.PI * 2);
+    ctx.arc(VIRTUAL_W * 0.5, my + 48, 30, 0, Math.PI * 2);
     ctx.fill();
     ctx.font = `30px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('📂', VIRTUAL_W * 0.5, my + 52);
+    ctx.fillText('📂', VIRTUAL_W * 0.5, my + 50);
 
     ctx.fillStyle = '#1E293B';
     ctx.font = `800 21px ${FONT_FAMILY}`;
-    ctx.fillText('发现未完成的对局', VIRTUAL_W * 0.5, my + 102);
+    ctx.fillText('发现未完成的对局', VIRTUAL_W * 0.5, my + 98);
 
+    const savedAgo = this.formatSavedAgo(state.resumeSnapshotSavedAt);
     ctx.fillStyle = '#64748B';
-    ctx.font = `600 12.5px ${FONT_FAMILY}`;
-    ctx.fillText('上次切后台进度已自动保存，是否继续？', VIRTUAL_W * 0.5, my + 128);
+    ctx.font = `600 12px ${FONT_FAMILY}`;
+    ctx.fillText(`保存于 ${savedAgo} · 进度已自动存档`, VIRTUAL_W * 0.5, my + 123);
 
     const maxItem = theme.items[Math.max(0, Math.min(10, state.resumeSnapshotMaxLevel))];
-    this.drawCard(ctx, mx + 22, my + 148, mw - 44, 56, 14, '#F8FAFC', '#E2E8F0');
-    ctx.fillStyle = '#334155';
-    ctx.font = `700 13px ${FONT_FAMILY}`;
+    this.drawCard(ctx, mx + 22, my + 142, mw - 44, 62, 14, '#F8FAFC', '#E2E8F0');
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `800 13.5px ${FONT_FAMILY}`;
     ctx.fillText(
-      `得分 ${state.resumeSnapshotScore} · ${state.resumeSnapshotFruitCount} 颗球 · 最高【${maxItem.name}】`,
+      `保存于 ${savedAgo} · ${state.resumeSnapshotScore} 分 · ${state.resumeSnapshotFruitCount} 颗水果`,
       VIRTUAL_W * 0.5,
-      my + 176,
+      my + 164,
     );
+    ctx.fillStyle = '#64748B';
+    ctx.font = `600 11.5px ${FONT_FAMILY}`;
+    ctx.fillText(`本局最高合成阶段：【${maxItem.name}】`, VIRTUAL_W * 0.5, my + 186);
 
     const btnW = mw - 44;
     const btnX = mx + 22;
     this.drawPillButton(
       ctx,
       btnX,
-      my + 218,
+      my + 222,
       btnW,
-      46,
+      54,
       '#10B981',
       '#FFFFFF',
-      '▶ 继续上次对局',
-      15,
+      '▶ 继续游戏',
+      16,
     );
-    this.registerButton('resume_continue', btnX, my + 218, btnW, 46);
+    this.registerButton('resume_continue', btnX, my + 222, btnW, 54);
 
-    this.drawPillButton(
-      ctx,
-      btnX,
-      my + 272,
-      btnW,
-      38,
-      '#F1F5F9',
-      '#64748B',
-      '🔄 开始全新对局',
-      13,
-    );
-    this.registerButton('resume_new_game', btnX, my + 272, btnW, 38);
+    // 次要描边文字按钮：避免误触覆盖原有进度
+    const resetY = my + 290;
+    this.drawRoundRect(ctx, btnX, resetY, btnW, 38, 19);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.stroke();
+    ctx.fillStyle = '#64748B';
+    ctx.font = `700 13px ${FONT_FAMILY}`;
+    ctx.fillText('重新开始', VIRTUAL_W * 0.5, resetY + 19.5);
+    this.registerButton('resume_new_game', btnX, resetY, btnW, 38);
   }
 
   private drawAdLoadingOverlay(ctx: CanvasRenderingContext2D, elapsed: number): void {
@@ -1823,13 +1996,18 @@ export class GameRenderer {
 
     this.drawCard(ctx, mx + 22, my + 162, mw - 44, 58, 14, '#FFF7ED', '#FDBA74');
     ctx.fillStyle = '#C2410C';
-    ctx.font = `700 13px ${FONT_FAMILY}`;
+    ctx.font = `700 12.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('✨ 自动爆破上半区危险水果并结算加分', VIRTUAL_W * 0.5, my + 181);
+    const clearCount = Math.max(0, state.reviveClearCount);
+    ctx.fillText(
+      `🎬 看视频复活：立即清除 ${clearCount} 个危险水果 + ${state.reviveMaxSafeSeconds} 秒护盾`,
+      VIRTUAL_W * 0.5,
+      my + 181,
+    );
     ctx.fillStyle = '#9A3412';
-    ctx.font = `600 12px ${FONT_FAMILY}`;
-    ctx.fillText(`🛡️ 额外赠送 ${AD_CONFIG.revive.safeSeconds} 秒警戒线免伤保护`, VIRTUAL_W * 0.5, my + 203);
+    ctx.font = `600 11.5px ${FONT_FAMILY}`;
+    ctx.fillText('✨ 自动爆破上方堆积并结算加分，轻松续命', VIRTUAL_W * 0.5, my + 203);
 
     const remain = Math.max(0, state.maxRevives - state.revivesUsed);
     const btnX = mx + 24;
@@ -2002,47 +2180,60 @@ export class GameRenderer {
 
     const btnX = mx + 22;
     const btnW = mw - 44;
-    const doubleY = my + 290;
+
+    // 次要按钮行（缩小尺寸并排放在主按钮上方：双倍金币 / 分享战绩）
+    const secY = my + 286;
+    const halfW = (btnW - 10) * 0.5;
     const doubleLabel = state.doubleCoinsClaimed
-      ? `✅ 已双倍领取（共 +${state.runCoinsEarned * 2} 金币）`
-      : `🎬 看视频双倍领金币（额外 +${state.runCoinsEarned} 🪙）`;
+      ? `✅ 已翻倍 (+${state.runCoinsEarned * 2})`
+      : `🎬 双倍金币 (+${state.runCoinsEarned})`;
     this.drawPillButton(
       ctx,
       btnX,
-      doubleY,
-      btnW,
-      52,
+      secY,
+      halfW,
+      42,
       state.doubleCoinsClaimed ? '#10B981' : '#F59E0B',
       '#FFFFFF',
       doubleLabel,
-      14,
+      12.5,
     );
-    this.registerButton('gameover_double_coins', btnX, doubleY, btnW, 52, state.doubleCoinsClaimed);
-
-    const rowY = my + 358;
-    const halfW = (btnW - 12) * 0.5;
-    this.drawPillButton(ctx, btnX, rowY, halfW, 48, '#FF6B35', '#FFFFFF', '🔄 再来一局', 15);
-    this.registerButton('gameover_restart', btnX, rowY, halfW, 48);
+    this.registerButton('gameover_double_coins', btnX, secY, halfW, 42, state.doubleCoinsClaimed);
 
     this.drawPillButton(
       ctx,
-      btnX + halfW + 12,
-      rowY,
+      btnX + halfW + 10,
+      secY,
       halfW,
-      48,
+      42,
       '#3B82F6',
       '#FFFFFF',
-      '📤 炫耀战绩',
-      15,
+      '📤 分享战绩',
+      12.5,
     );
-    this.registerButton('gameover_share', btnX + halfW + 12, rowY, halfW, 48);
+    this.registerButton('gameover_share', btnX + halfW + 10, secY, halfW, 42);
+
+    // 主按钮：再来一局（最大尺寸 + 高对比度主色 + 贴近下方单手拇指热区）
+    const restartY = my + 342;
+    this.drawPillButton(
+      ctx,
+      btnX,
+      restartY,
+      btnW,
+      56,
+      '#FF6B35',
+      '#FFFFFF',
+      '🔄 再来一局',
+      17,
+    );
+    this.registerButton('gameover_restart', btnX, restartY, btnW, 56);
 
     ctx.fillStyle = '#9C6B3B';
     ctx.font = `600 12px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('🎨 去皮肤商店兑换主题 ›', VIRTUAL_W * 0.5, my + 428);
-    this.registerButton('gameover_open_shop', VIRTUAL_W * 0.5 - 86, my + 414, 172, 28);
+    ctx.fillText('🎨 去皮肤商店兑换主题 ›', VIRTUAL_W * 0.5, my + 422);
+    this.registerButton('gameover_open_shop', VIRTUAL_W * 0.5 - 86, my + 408, 172, 28);
   }
 
   private drawSkinShopModal(

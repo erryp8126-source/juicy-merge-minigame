@@ -119,8 +119,19 @@ function getSegmentsForSound(name: SoundEffectName, pitchStep = 0): ToneSegment[
       ];
     case 'button':
       return [{ startSec: 0, durSec: 0.055, startFreq: 620, endFreq: 740, wave: 'sine', gain: 0.36 }];
-    case 'warning':
-      return [{ startSec: 0, durSec: 0.09, startFreq: 440, endFreq: 380, wave: 'square', gain: 0.25 }];
+    case 'warning': {
+      const step = Math.max(0, Math.min(2, Math.floor(pitchStep)));
+      return [
+        {
+          startSec: 0,
+          durSec: 0.09,
+          startFreq: 440 + step * 110,
+          endFreq: 380 + step * 100,
+          wave: 'square',
+          gain: 0.25 + step * 0.06,
+        },
+      ];
+    }
     case 'gameover':
       return [
         { startSec: 0, durSec: 0.16, startFreq: 392, endFreq: 311, wave: 'triangle', gain: 0.48 },
@@ -244,8 +255,13 @@ export class MiniGameAudioPool {
     if (typeof this.host.createInnerAudioContext !== 'function') return;
 
     const normalizedPitch =
-      name === 'merge' ? Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(pitchStep))) : 0;
-    const cacheKey = name === 'merge' ? `${name}_${normalizedPitch}` : name;
+      name === 'merge'
+        ? Math.max(0, Math.min(PENTATONIC_HZ.length - 1, Math.floor(pitchStep)))
+        : name === 'warning'
+          ? Math.max(0, Math.min(2, Math.floor(pitchStep)))
+          : 0;
+    const cacheKey =
+      name === 'merge' || name === 'warning' ? `${name}_${normalizedPitch}` : name;
     if (this.brokenKeys.has(cacheKey)) return;
 
     const src = this.resolveAudioSrc(name, normalizedPitch, cacheKey);

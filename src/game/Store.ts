@@ -342,9 +342,13 @@ export class GameStore {
         };
       };
 
+      const rawSavedAt = Number(parsed.savedAt);
+      const savedAt =
+        Number.isFinite(rawSavedAt) && rawSavedAt > 0 ? Math.floor(rawSavedAt) : Date.now();
+
       return {
         version: 1,
-        savedAt: sanitizeNonNegInt(parsed.savedAt, Date.now()),
+        savedAt,
         fruits: cleanFruits,
         score: sanitizeNonNegInt(parsed.score, 0),
         currentLevel,

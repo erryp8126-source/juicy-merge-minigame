@@ -125,6 +125,8 @@ export interface PersistedRunSnapshot {
   props: Record<PropType, RunPropState>;
 }
 
+export type TutorialStep = 0 | 1 | 2 | 3 | 4;
+
 export type GamePhase =
   | 'playing'
   | 'hammer_target'
@@ -176,15 +178,18 @@ export interface GameRenderState {
   canDrop: boolean;
   landingPreviewY: number | null;
   cancelDropHover: boolean;
+  cancelReboundTimer: number;
   currentLevel: number;
   currentIsRainbow: boolean;
   nextLevel: number;
   comboCount: number;
   comboTimer: number;
   dangerTimer: number;
+  dangerTickPulse: number;
   reviveSafeTimer: number;
   reviveMaxSafeSeconds: number;
   reviveSweepTimer: number;
+  reviveClearCount: number;
   revivesUsed: number;
   maxRevives: number;
   maxLevelReached: number;
@@ -198,10 +203,12 @@ export interface GameRenderState {
   flashColor: string;
   firstWatermelonBannerTimer: number;
   adLoading: boolean;
-  tutorialDropsLeft: number;
+  tutorialStep: TutorialStep;
+  tutorialHighlightProp: PropType | null;
   resumeSnapshotScore: number;
   resumeSnapshotFruitCount: number;
   resumeSnapshotMaxLevel: number;
+  resumeSnapshotSavedAt: number;
   elapsed: number;
   toastText: string;
   toastTimer: number;

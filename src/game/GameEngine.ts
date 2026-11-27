@@ -23,12 +23,15 @@ import {
   type Particle,
   type PersistedRunSnapshot,
   type RunPropState,
+  type TutorialStep,
 } from './types';
 
 const DROP_COOLDOWN_SEC = 0.38;
 const COMBO_WINDOW_SEC = 1.65;
 const AIM_ZONE_MIN_Y = 108;
 const CANCEL_DROP_Y = 66;
+const CANCEL_REBOUND_SEC = 0.16;
+const TUTORIAL_PROP_ORDER: readonly PropType[] = ['rainbow', 'hammer', 'shake', 'undo'];
 
 export class GameEngine {
   private readonly adapter: IPlatformAdapter;
@@ -67,6 +70,7 @@ export class GameEngine {
   private aimX = VIRTUAL_W * 0.5;
   private isDraggingDrop = false;
   private cancelDropHover = false;
+  private cancelReboundTimer = 0;
   private dropCooldown = 0;
   private currentLevel = 0;
   private currentIsRainbow = false;
@@ -77,12 +81,16 @@ export class GameEngine {
   private comboCount = 0;
   private comboTimer = 0;
   private dangerTimer = 0;
+  private dangerTickPulse = 0;
   private lastWarningBeepSec = 0;
   private reviveSafeTimer = 0;
   private reviveSweepTimer = 0;
+  private revivePreviewClearCount = 0;
   private revivesUsed = 0;
   private hitstopTimer = 0;
   private firstWatermelonBannerTimer = 0;
+  private tutorialStep: TutorialStep = 4;
+  private tutorialStep2Timer = 0;
   private pendingResumeSnapshot: PersistedRunSnapshot | null = null;
 
   private shakeVisualTimer = 0;
@@ -216,6 +224,7 @@ export class GameEngine {
     this.aimX = VIRTUAL_W * 0.5;
     this.isDraggingDrop = false;
     this.cancelDropHover = false;
+    this.cancelReboundTimer = 0;
     this.dropCooldown = 0;
     this.currentLevel = this.rollNextDropLevel();
     this.currentIsRainbow = false;
@@ -226,12 +235,16 @@ export class GameEngine {
     this.comboCount = 0;
     this.comboTimer = 0;
     this.dangerTimer = 0;
+    this.dangerTickPulse = 0;
     this.lastWarningBeepSec = 0;
     this.reviveSafeTimer = 0;
     this.reviveSweepTimer = 0;
+    this.revivePreviewClearCount = 0;
     this.revivesUsed = 0;
     this.hitstopTimer = 0;
     this.firstWatermelonBannerTimer = 0;
+    this.tutorialStep = this.store.getData().hasCompletedTutorial ? 4 : 0;
+    this.tutorialStep2Timer = 0;
     this.props = this.createInitialProps();
 
     if (trackEvent) {
@@ -311,6 +324,7 @@ export class GameEngine {
       if (y >= AIM_ZONE_MIN_Y && y <= JAR_RECT.bottom + 14 && x >= 0 && x <= VIRTUAL_W) {
         this.isDraggingDrop = true;
         this.cancelDropHover = false;
+        this.cancelReboundTimer = 0;
         this.aimX = this.clampAimX(x);
       }
     }
@@ -339,6 +353,7 @@ export class GameEngine {
 
     const { x, y } = this.toVirtual(clientX, clientY);
     if (y < CANCEL_DROP_Y) {
+      this.cancelReboundTimer = CANCEL_REBOUND_SEC;
       this.adapter.playSound('button');
       this.showToast('⬆️ 已取消本次投放');
       return;
@@ -387,8 +402,10 @@ export class GameEngine {
     this.adapter.vibrate('light');
 
     this.runDropsCount += 1;
-    if (!this.store.getData().hasCompletedTutorial && this.runDropsCount >= 2) {
-      this.store.markTutorialCompleted();
+    if (this.tutorialStep === 0) {
+      this.tutorialStep = 1;
+    } else if (this.tutorialStep === 2) {
+      this.enterTutorialStep3();
     }
 
     this.dropCooldown = DROP_COOLDOWN_SEC;
@@ -458,6 +475,13 @@ export class GameEngine {
     if (id === 'hud_skin') {
       this.shopReturnPhase = 'playing';
       this.phase = 'skin_shop';
+      return;
+    }
+
+    // 新手引导跳过
+    if (id === 'tutorial_skip') {
+      this.completeTutorial();
+      this.showToast('✅ 已跳过新手引导');
       return;
     }
 
@@ -591,8 +615,10 @@ export class GameEngine {
       if (propId === 'hammer') {
         // 锤子进入选目标模式，实际砸碎时才扣除 freeLeft
         this.phase = 'hammer_target';
+        if (this.tutorialStep === 3) this.completeTutorial();
       } else if (this.activateInstantProp(propId)) {
         pState.freeLeft -= 1;
+        if (this.tutorialStep === 3) this.completeTutorial();
       }
       return;
     }
@@ -626,6 +652,7 @@ export class GameEngine {
 
     pState.adUsed += 1;
     this.pendingPropModal = null;
+    if (this.tutorialStep === 3) this.completeTutorial();
     this.adManager.track('prop_used', { prop: propId, source: 'rewarded_ad' });
 
     if (propId === 'hammer') {
@@ -653,6 +680,7 @@ export class GameEngine {
     }
 
     this.pendingPropModal = null;
+    if (this.tutorialStep === 3) this.completeTutorial();
     this.adManager.track('prop_used', { prop: propId, source: 'coins' });
 
     if (propId === 'hammer') {
@@ -744,42 +772,65 @@ export class GameEngine {
     this.persistRunSnapshot(false);
   }
 
+  private getReviveClearCandidates(): FruitBody[] {
+    const clearCutoffY = JAR_RECT.top + JAR_RECT.height * AD_CONFIG.revive.clearTopRatio;
+    const selectedIds = new Set<number>();
+    const candidates: FruitBody[] = [];
+
+    for (const f of this.fruits) {
+      if (f.y - f.radius < clearCutoffY) {
+        selectedIds.add(f.id);
+        candidates.push(f);
+      }
+    }
+
+    // 若顶部水果较少，则从最高处补足至至少清除约 42% 水果
+    const minRemoveCount = Math.max(3, Math.ceil(this.fruits.length * 0.42));
+    if (candidates.length < minRemoveCount) {
+      const sortedByTop = [...this.fruits].sort((a, b) => a.y - a.radius - (b.y - b.radius));
+      for (let i = 0; i < sortedByTop.length && candidates.length < minRemoveCount; i++) {
+        const f = sortedByTop[i];
+        if (!selectedIds.has(f.id)) {
+          selectedIds.add(f.id);
+          candidates.push(f);
+        }
+      }
+    }
+
+    return candidates;
+  }
+
   private async handleReviveWatchAd(): Promise<void> {
     if (this.revivesUsed >= AD_CONFIG.revive.maxPerRun) {
       this.enterGameOver();
       return;
     }
 
+    const clearPreview = this.revivePreviewClearCount || this.getReviveClearCandidates().length;
     const res = await this.adManager.showRewardedVideo(
       'revive',
-      `清空上方危险水果 + ${AD_CONFIG.revive.safeSeconds}秒无敌护盾`,
+      `立即清除 ${clearPreview} 个危险水果 + ${AD_CONFIG.revive.safeSeconds}秒护盾`,
     );
     if (!res.rewarded) {
       this.showAdFailureToast(res, '未完整观看视频，暂未复活');
       return;
     }
 
+    this.performRevive();
+  }
+
+  private performRevive(): void {
     this.revivesUsed += 1;
     this.adManager.track('revive_used', {
       reviveIndex: this.revivesUsed,
       score: this.score,
     });
 
-    // 清空容器上半区所有危险水果（确保留出充裕空间）
-    const clearCutoffY = JAR_RECT.top + JAR_RECT.height * AD_CONFIG.revive.clearTopRatio;
     const theme = THEMES[this.store.getData().activeTheme];
-
-    // 优先清除高度在警戒/上半区的水果；若水果都很小则至少清除最高处的 45%
-    const sortedByTop = [...this.fruits].sort((a, b) => a.y - a.radius - (b.y - b.radius));
+    const candidates = this.getReviveClearCandidates();
     const toRemove = new Set<number>();
-    for (const f of this.fruits) {
-      if (f.y - f.radius < clearCutoffY) {
-        toRemove.add(f.id);
-      }
-    }
-    const minRemoveCount = Math.max(3, Math.ceil(this.fruits.length * 0.42));
-    for (let i = 0; i < sortedByTop.length && toRemove.size < minRemoveCount; i++) {
-      toRemove.add(sortedByTop[i].id);
+    for (const f of candidates) {
+      toRemove.add(f.id);
     }
 
     let bonusScore = 0;
@@ -804,6 +855,9 @@ export class GameEngine {
     }
 
     this.dangerTimer = 0;
+    this.dangerTickPulse = 0;
+    this.lastWarningBeepSec = 0;
+    this.revivePreviewClearCount = 0;
     this.reviveSafeTimer = AD_CONFIG.revive.safeSeconds;
     this.reviveSweepTimer = 0.65;
     this.flashColor = '#FEF08A';
@@ -1023,15 +1077,68 @@ export class GameEngine {
     this.comboCount = 0;
     this.comboTimer = 0;
     this.dangerTimer = 0;
+    this.dangerTickPulse = 0;
     this.lastWarningBeepSec = 0;
     this.reviveSafeTimer = 1.2;
     this.reviveSweepTimer = 0;
+    this.revivePreviewClearCount = 0;
     this.hitstopTimer = 0;
     this.firstWatermelonBannerTimer = 0;
+    this.cancelReboundTimer = 0;
     this.dropCooldown = 0;
     this.aimX = this.clampAimX(VIRTUAL_W * 0.5);
+
+    if (this.store.getData().hasCompletedTutorial) {
+      this.tutorialStep = 4;
+      this.tutorialStep2Timer = 0;
+    } else if (snap.maxLevelReached > 0) {
+      this.tutorialStep = 2;
+      this.tutorialStep2Timer = 2.5;
+    } else if (snap.dropsCount > 0) {
+      this.tutorialStep = 1;
+      this.tutorialStep2Timer = 0;
+    } else {
+      this.tutorialStep = 0;
+      this.tutorialStep2Timer = 0;
+    }
+
     this.phase = 'playing';
     this.showToast('📂 已恢复上次对局进度');
+  }
+
+  private completeTutorial(): void {
+    if (this.tutorialStep >= 4) return;
+    this.tutorialStep = 4;
+    this.tutorialStep2Timer = 0;
+    this.store.markTutorialCompleted();
+    this.store.flush();
+  }
+
+  private enterTutorialStep3(): void {
+    this.tutorialStep2Timer = 0;
+    for (let i = 0; i < TUTORIAL_PROP_ORDER.length; i++) {
+      if (this.props[TUTORIAL_PROP_ORDER[i]].freeLeft > 0) {
+        this.tutorialStep = 3;
+        return;
+      }
+    }
+    this.completeTutorial();
+  }
+
+  private getTutorialHighlightProp(): PropType | null {
+    if (this.tutorialStep !== 3) return null;
+    for (let i = 0; i < TUTORIAL_PROP_ORDER.length; i++) {
+      const p = TUTORIAL_PROP_ORDER[i];
+      if (this.props[p].freeLeft <= 0) continue;
+      if (p === 'rainbow' && !this.currentIsRainbow) return p;
+      if ((p === 'hammer' || p === 'shake') && this.fruits.length > 0) return p;
+      if (p === 'undo' && this.lastSnapshot !== null) return p;
+    }
+    for (let i = 0; i < TUTORIAL_PROP_ORDER.length; i++) {
+      const p = TUTORIAL_PROP_ORDER[i];
+      if (this.props[p].freeLeft > 0) return p;
+    }
+    return null;
   }
 
   private loop = (_timestamp?: number): void => {
@@ -1058,6 +1165,12 @@ export class GameEngine {
     if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.8);
     if (this.shakeVisualTimer > 0) this.shakeVisualTimer = Math.max(0, this.shakeVisualTimer - dt);
     if (this.reviveSweepTimer > 0) this.reviveSweepTimer = Math.max(0, this.reviveSweepTimer - dt);
+    if (this.cancelReboundTimer > 0) {
+      this.cancelReboundTimer = Math.max(0, this.cancelReboundTimer - dt);
+    }
+    if (this.dangerTickPulse > 0) {
+      this.dangerTickPulse = Math.max(0, this.dangerTickPulse - dt);
+    }
     if (this.firstWatermelonBannerTimer > 0) {
       this.firstWatermelonBannerTimer = Math.max(0, this.firstWatermelonBannerTimer - dt);
     }
@@ -1075,6 +1188,13 @@ export class GameEngine {
     // 非活跃弹窗暂停物理演进（保证玩家看广告或选道具时不会莫名其妙超时失败！）
     const physicsActive = this.phase === 'playing' && !this.adManager.isBusy();
     if (!physicsActive) return;
+
+    if (this.tutorialStep === 2 && this.tutorialStep2Timer > 0) {
+      this.tutorialStep2Timer = Math.max(0, this.tutorialStep2Timer - dt);
+      if (this.tutorialStep2Timer === 0) {
+        this.enterTutorialStep3();
+      }
+    }
 
     // 极短高阶合成顿帧（Hitstop）：保留粒子/飘字动画，短暂冻结刚体步进增强打击感
     if (this.hitstopTimer > 0) {
@@ -1207,6 +1327,10 @@ export class GameEngine {
 
     this.fruits = this.fruits.filter((f) => !removedIds.has(f.id));
     this.fruits.push(...spawned);
+    if (this.tutorialStep === 0 || this.tutorialStep === 1) {
+      this.tutorialStep = 2;
+      this.tutorialStep2Timer = 2.5;
+    }
     this.persistRunSnapshot(false);
   }
 
@@ -1221,25 +1345,39 @@ export class GameEngine {
 
     if (anyCrossed && this.reviveSafeTimer <= 0) {
       this.dangerTimer += dt;
-      const wholeSec = Math.floor(this.dangerTimer);
-      if (wholeSec > this.lastWarningBeepSec && this.dangerTimer < DANGER_LIMIT_SEC) {
-        this.lastWarningBeepSec = wholeSec;
-        this.adapter.playSound('warning');
-      }
       if (this.dangerTimer >= DANGER_LIMIT_SEC) {
         this.onOverflowTriggered();
+        return;
+      }
+      const remainSec = Math.max(1, Math.ceil(DANGER_LIMIT_SEC - this.dangerTimer));
+      const stage = 4 - remainSec; // 1 => 剩3s, 2 => 剩2s, 3 => 剩1s
+      if (this.dangerTimer >= 0.05 && stage > this.lastWarningBeepSec) {
+        this.lastWarningBeepSec = stage;
+        this.dangerTickPulse = 0.28;
+        this.adapter.playSound('warning', stage - 1);
+        this.adapter.vibrate('light');
       }
     } else {
       this.dangerTimer = Math.max(0, this.dangerTimer - dt * 2.5);
-      if (this.dangerTimer === 0) this.lastWarningBeepSec = 0;
+      if (this.dangerTimer === 0) {
+        this.lastWarningBeepSec = 0;
+      } else {
+        const remainSec = Math.max(1, Math.ceil(DANGER_LIMIT_SEC - this.dangerTimer + 0.35));
+        const armedStage = Math.max(0, 4 - remainSec);
+        if (armedStage < this.lastWarningBeepSec) {
+          this.lastWarningBeepSec = armedStage;
+        }
+      }
     }
   }
 
   private onOverflowTriggered(): void {
     this.isDraggingDrop = false;
+    this.cancelDropHover = false;
     if (this.revivesUsed < AD_CONFIG.revive.maxPerRun) {
+      this.revivePreviewClearCount = this.getReviveClearCandidates().length;
       this.phase = 'revive_prompt';
-      this.adapter.playSound('warning');
+      this.adapter.playSound('warning', 2);
       this.adapter.vibrate('heavy');
       this.adManager.track('revive_prompt_shown', {
         score: this.score,
@@ -1382,15 +1520,18 @@ export class GameEngine {
       canDrop: this.dropCooldown <= 0,
       landingPreviewY: this.computeLandingPreviewY(),
       cancelDropHover: this.cancelDropHover,
+      cancelReboundTimer: this.cancelReboundTimer,
       currentLevel: this.currentLevel,
       currentIsRainbow: this.currentIsRainbow,
       nextLevel: this.nextLevel,
       comboCount: this.comboCount,
       comboTimer: this.comboTimer,
       dangerTimer: this.dangerTimer,
+      dangerTickPulse: this.dangerTickPulse,
       reviveSafeTimer: this.reviveSafeTimer,
       reviveMaxSafeSeconds: AD_CONFIG.revive.safeSeconds,
       reviveSweepTimer: this.reviveSweepTimer,
+      reviveClearCount: this.revivePreviewClearCount,
       revivesUsed: this.revivesUsed,
       maxRevives: AD_CONFIG.revive.maxPerRun,
       maxLevelReached: this.maxLevelReached,
@@ -1404,10 +1545,12 @@ export class GameEngine {
       flashColor: this.flashColor,
       firstWatermelonBannerTimer: this.firstWatermelonBannerTimer,
       adLoading: this.adManager.isLoadingAd(),
-      tutorialDropsLeft: save.hasCompletedTutorial ? 0 : Math.max(0, 2 - this.runDropsCount),
+      tutorialStep: this.tutorialStep,
+      tutorialHighlightProp: this.getTutorialHighlightProp(),
       resumeSnapshotScore: this.pendingResumeSnapshot?.score ?? 0,
       resumeSnapshotFruitCount: this.pendingResumeSnapshot?.fruits.length ?? 0,
       resumeSnapshotMaxLevel: this.pendingResumeSnapshot?.maxLevelReached ?? 0,
+      resumeSnapshotSavedAt: this.pendingResumeSnapshot?.savedAt ?? 0,
       elapsed: this.elapsed,
       toastText: this.toastText,
       toastTimer: this.toastTimer,
