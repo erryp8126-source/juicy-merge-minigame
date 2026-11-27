@@ -75,7 +75,7 @@ export interface IPlatformAdapter {
   bindPointerEvents(handlers: PointerHandlers): () => void;
   onResize(callback: () => void): () => void;
   onHide(callback: () => void): () => void;
-  requestFrame(callback: () => void): number;
+  requestFrame(callback: (timestamp: number) => void): number;
   cancelFrame(id: number): void;
   createOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null;
   getStorageItem(key: string): string | null;

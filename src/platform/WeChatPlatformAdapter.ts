@@ -141,11 +141,11 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
     return () => wx.offHide?.(callback);
   }
 
-  public requestFrame(callback: () => void): number {
+  public requestFrame(callback: (timestamp: number) => void): number {
     if (typeof requestAnimationFrame === 'function') {
       return requestAnimationFrame(callback);
     }
-    return setTimeout(callback, 16) as unknown as number;
+    return setTimeout(() => callback(Date.now()), 16) as unknown as number;
   }
 
   public cancelFrame(id: number): void {

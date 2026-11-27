@@ -129,12 +129,19 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     };
   }
 
-  public requestFrame(callback: () => void): number {
-    return window.requestAnimationFrame(callback);
+  public requestFrame(callback: (timestamp: number) => void): number {
+    if (typeof window.requestAnimationFrame === 'function') {
+      return window.requestAnimationFrame(callback);
+    }
+    return window.setTimeout(() => callback(Date.now()), 16);
   }
 
   public cancelFrame(id: number): void {
-    window.cancelAnimationFrame(id);
+    if (typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(id);
+    } else {
+      window.clearTimeout(id);
+    }
   }
 
   public createOffscreenCanvas(width: number, height: number): HTMLCanvasElement | null {

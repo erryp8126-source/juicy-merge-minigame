@@ -23,7 +23,8 @@ import {
 
 const DROP_COOLDOWN_SEC = 0.38;
 const COMBO_WINDOW_SEC = 1.65;
-const CANCEL_DROP_Y = 74;
+const AIM_ZONE_MIN_Y = 108;
+const CANCEL_DROP_Y = 66;
 
 export class GameEngine {
   private readonly adapter: IPlatformAdapter;
@@ -133,12 +134,14 @@ export class GameEngine {
 
     // 展示底部安全区 Banner 广告
     this.adManager.showBanner();
-    this.lastTimestamp = Date.now();
-    this.loop();
+    this.lastTimestamp = 0;
+    this.renderFrame();
+    this.rafId = this.adapter.requestFrame(this.loop);
   }
 
   public destroy(): void {
     this.isRunning = false;
+    this.lastTimestamp = 0;
     if (this.rafId) {
       this.adapter.cancelFrame(this.rafId);
       this.rafId = 0;
@@ -301,7 +304,7 @@ export class GameEngine {
 
     // 3. 正常游戏模式：容器及投放区任意高度按下均可平滑拖动瞄准，防止手指遮挡顶部视野
     if (this.phase === 'playing') {
-      if (y >= CANCEL_DROP_Y && y <= JAR_RECT.bottom + 14 && x >= 0 && x <= VIRTUAL_W) {
+      if (y >= AIM_ZONE_MIN_Y && y <= JAR_RECT.bottom + 14 && x >= 0 && x <= VIRTUAL_W) {
         this.isDraggingDrop = true;
         this.cancelDropHover = false;
         this.aimX = this.clampAimX(x);
@@ -315,8 +318,11 @@ export class GameEngine {
     if (this.isDraggingDrop) {
       this.aimX = this.clampAimX(x);
       this.cancelDropHover = y < CANCEL_DROP_Y;
-    } else if (y >= CANCEL_DROP_Y && y <= JAR_RECT.bottom) {
-      this.aimX = this.clampAimX(x);
+    } else {
+      this.cancelDropHover = false;
+      if (y >= AIM_ZONE_MIN_Y && y <= JAR_RECT.bottom) {
+        this.aimX = this.clampAimX(x);
+      }
     }
   }
 
@@ -380,14 +386,15 @@ export class GameEngine {
     if (!this.store.getData().hasCompletedTutorial && this.runDropsCount >= 2) {
       this.store.markTutorialCompleted();
     }
-    this.needsLandingSnapshot = true;
-    this.persistRunSnapshot(false);
 
     this.dropCooldown = DROP_COOLDOWN_SEC;
     this.currentIsRainbow = false;
     this.currentLevel = this.nextLevel;
     this.nextLevel = this.rollNextDropLevel();
     this.aimX = this.clampAimX(this.aimX);
+
+    this.needsLandingSnapshot = true;
+    this.persistRunSnapshot(false);
   }
 
   private saveUndoSnapshot(): void {
@@ -1023,10 +1030,11 @@ export class GameEngine {
     this.showToast('📂 已恢复上次对局进度');
   }
 
-  private loop = (): void => {
+  private loop = (timestamp?: number): void => {
     if (!this.isRunning) return;
-    const now = Date.now();
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
+    const now = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : Date.now();
+    const rawDt = this.lastTimestamp > 0 ? (now - this.lastTimestamp) / 1000 : 1 / 60;
+    const dt = Number.isFinite(rawDt) ? Math.min(0.05, Math.max(0.001, rawDt)) : 1 / 60;
     this.lastTimestamp = now;
 
     this.update(dt);

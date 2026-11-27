@@ -26,6 +26,7 @@ interface MiniGameAudioContext {
   autoplay?: boolean;
   play?: () => void;
   stop?: () => void;
+  seek?: (position: number) => void;
   destroy?: () => void;
   onError?: (cb: () => void) => void;
   offError?: (cb: () => void) => void;
@@ -45,6 +46,7 @@ export interface MiniGameAudioHost {
 interface PoolSlot {
   ctx: MiniGameAudioContext;
   currentKey: string;
+  currentSrc: string;
   onError: () => void;
 }
 
@@ -222,6 +224,15 @@ export class MiniGameAudioPool {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) {
+      for (const slot of this.pool) {
+        try {
+          slot.ctx.stop?.();
+        } catch {
+          // ignore audio stop errors
+        }
+      }
+    }
   }
 
   public isMuted(): boolean {
@@ -249,7 +260,12 @@ export class MiniGameAudioPool {
     try {
       slot.currentKey = cacheKey;
       slot.ctx.stop?.();
-      slot.ctx.src = src;
+      if (slot.currentSrc !== src) {
+        slot.ctx.src = src;
+        slot.currentSrc = src;
+      } else {
+        slot.ctx.seek?.(0);
+      }
       slot.ctx.volume = 0.65;
       slot.ctx.play?.();
     } catch {
@@ -269,6 +285,7 @@ export class MiniGameAudioPool {
       }
     }
     this.pool.length = 0;
+    this.nextSlot = 0;
     this.srcCache.clear();
     this.brokenKeys.clear();
   }
@@ -277,24 +294,27 @@ export class MiniGameAudioPool {
     if (this.pool.length < MAX_POOL_SIZE) {
       try {
         const ctx = this.host.createInnerAudioContext?.();
-        if (!ctx) return null;
-        const slot: PoolSlot = {
-          ctx,
-          currentKey: '',
-          onError: () => {
-            if (slot.currentKey) {
-              this.brokenKeys.add(slot.currentKey);
-            }
-          },
-        };
-        ctx.onError?.(slot.onError);
-        this.pool.push(slot);
-        return slot;
+        if (ctx) {
+          const slot: PoolSlot = {
+            ctx,
+            currentKey: '',
+            currentSrc: '',
+            onError: () => {
+              if (slot.currentKey) {
+                this.brokenKeys.add(slot.currentKey);
+              }
+            },
+          };
+          ctx.onError?.(slot.onError);
+          this.pool.push(slot);
+          return slot;
+        }
       } catch {
-        return null;
+        // fallback to reusing existing slots if device hits lower audio limit
       }
     }
 
+    if (this.pool.length === 0) return null;
     const slot = this.pool[this.nextSlot % this.pool.length];
     this.nextSlot = (this.nextSlot + 1) % this.pool.length;
     return slot;
