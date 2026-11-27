@@ -1,7 +1,11 @@
 import { AD_CONFIG, type PropType, type RewardedAdScene } from '../config/adConfig';
 import { THEMES, TIER_RADII, TIER_SCORES, type ThemeId } from '../config/themes';
 import type { AdManager } from '../platform/AdManager';
-import type { IPlatformAdapter, RewardedAdResult } from '../platform/types';
+import {
+  getMonotonicNow,
+  type IPlatformAdapter,
+  type RewardedAdResult,
+} from '../platform/types';
 import { PhysicsEngine } from './PhysicsEngine';
 import { GameRenderer, type ViewportTransform } from './Renderer';
 import { GameStore } from './Store';
@@ -1030,12 +1034,15 @@ export class GameEngine {
     this.showToast('📂 已恢复上次对局进度');
   }
 
-  private loop = (timestamp?: number): void => {
+  private loop = (_timestamp?: number): void => {
     if (!this.isRunning) return;
-    const now = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : Date.now();
+    const now = getMonotonicNow();
     const rawDt = this.lastTimestamp > 0 ? (now - this.lastTimestamp) / 1000 : 1 / 60;
-    const dt = Number.isFinite(rawDt) ? Math.min(0.05, Math.max(0.001, rawDt)) : 1 / 60;
     this.lastTimestamp = now;
+    const dt =
+      !Number.isFinite(rawDt) || rawDt <= 0 || rawDt > 1
+        ? 1 / 60
+        : Math.min(0.05, Math.max(0.001, rawDt));
 
     this.update(dt);
     this.renderFrame();

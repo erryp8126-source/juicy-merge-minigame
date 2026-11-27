@@ -1,14 +1,15 @@
 import { AD_CONFIG, type RewardedAdScene } from '../config/adConfig';
 import { MiniGameAudioPool } from './MiniGameAudioPool';
-import type {
-  AnalyticsEvent,
-  IPlatformAdapter,
-  InterstitialResult,
-  PointerHandlers,
-  RewardedAdResult,
-  SafeAreaInsets,
-  SoundEffectName,
-  ViewportInfo,
+import {
+  getMonotonicNow,
+  type AnalyticsEvent,
+  type IPlatformAdapter,
+  type InterstitialResult,
+  type PointerHandlers,
+  type RewardedAdResult,
+  type SafeAreaInsets,
+  type SoundEffectName,
+  type ViewportInfo,
 } from './types';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -143,7 +144,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     if (typeof requestAnimationFrame === 'function') {
       return requestAnimationFrame(callback);
     }
-    return setTimeout(() => callback(Date.now()), 16) as unknown as number;
+    return setTimeout(() => callback(getMonotonicNow()), 16) as unknown as number;
   }
 
   public cancelFrame(id: number): void {

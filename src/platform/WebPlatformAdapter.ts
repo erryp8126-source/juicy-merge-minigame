@@ -1,14 +1,15 @@
 import type { RewardedAdScene } from '../config/adConfig';
 import { WebSoundSynth } from './SoundSynth';
-import type {
-  AnalyticsEvent,
-  IPlatformAdapter,
-  InterstitialResult,
-  PointerHandlers,
-  RewardedAdResult,
-  SafeAreaInsets,
-  SoundEffectName,
-  ViewportInfo,
+import {
+  getMonotonicNow,
+  type AnalyticsEvent,
+  type IPlatformAdapter,
+  type InterstitialResult,
+  type PointerHandlers,
+  type RewardedAdResult,
+  type SafeAreaInsets,
+  type SoundEffectName,
+  type ViewportInfo,
 } from './types';
 
 export interface WebAdOverlayBridge {
@@ -133,7 +134,7 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     if (typeof window.requestAnimationFrame === 'function') {
       return window.requestAnimationFrame(callback);
     }
-    return window.setTimeout(() => callback(Date.now()), 16);
+    return window.setTimeout(() => callback(getMonotonicNow()), 16);
   }
 
   public cancelFrame(id: number): void {

@@ -93,3 +93,9 @@ export interface IPlatformAdapter {
   trackEventRaw(event: AnalyticsEvent): void;
   destroy(): void;
 }
+
+export function getMonotonicNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
