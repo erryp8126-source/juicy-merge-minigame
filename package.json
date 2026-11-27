@@ -1,0 +1,18 @@
+{
+  "name": "juicy-merge-minigame",
+  "version": "1.0.0",
+  "private": true,
+  "description": "元气大西瓜 - 轻量级休闲物理合成小游戏（支持微信/抖音双端激励视频广告与商业化变现）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "build:minigame": "tsc --noEmit && vite build --config vite.minigame.config.ts && node scripts/package-minigame.mjs",
+    "preview": "vite preview --port 4173"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}

@@ -1,0 +1,183 @@
+import type { RewardedAdScene } from '../config/adConfig';
+import { WebSoundSynth } from './SoundSynth';
+import type {
+  AnalyticsEvent,
+  IPlatformAdapter,
+  InterstitialResult,
+  PointerHandlers,
+  RewardedAdResult,
+  SoundEffectName,
+  ViewportInfo,
+} from './types';
+
+export interface WebAdOverlayBridge {
+  showRewardedVideo(scene: RewardedAdScene, rewardDesc: string): Promise<RewardedAdResult>;
+  showInterstitial(scene: string): Promise<InterstitialResult>;
+  setBannerVisible(visible: boolean): void;
+}
+
+/**
+ * H5 / Web 预览适配层
+ * 负责将指针事件、HiDPI Canvas、LocalStorage、Web Audio 合成器、
+ * 以及 Web 模拟激励视频/Banner/插屏层桥接到统一平台接口。
+ */
+export class WebPlatformAdapter implements IPlatformAdapter {
+  public readonly platform = 'web' as const;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly adBridge: WebAdOverlayBridge;
+  private readonly synth = new WebSoundSynth();
+
+  constructor(canvas: HTMLCanvasElement, adBridge: WebAdOverlayBridge) {
+    this.canvas = canvas;
+    this.adBridge = adBridge;
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  public getViewport(): ViewportInfo {
+    const parent = this.canvas.parentElement;
+    const width = parent ? parent.clientWidth : window.innerWidth;
+    const height = parent ? parent.clientHeight : window.innerHeight;
+    return {
+      width: Math.max(300, width),
+      height: Math.max(520, height),
+      pixelRatio: Math.min(window.devicePixelRatio || 1, 2.5),
+      safeAreaTop: 0,
+      safeAreaBottom: 0,
+    };
+  }
+
+  public bindPointerEvents(handlers: PointerHandlers): () => void {
+    let activePointerId: number | null = null;
+
+    const toLocal = (e: PointerEvent) => {
+      const rect = this.canvas.getBoundingClientRect();
+      return {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      activePointerId = e.pointerId;
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer capture fails
+      }
+      const p = toLocal(e);
+      handlers.onDown(p.x, p.y);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      const p = toLocal(e);
+      // 鼠标悬停也允许平滑预瞄准，按下拖动则同步更新
+      handlers.onMove(p.x, p.y);
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      const p = toLocal(e);
+      handlers.onUp(p.x, p.y);
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      handlers.onCancel?.();
+    };
+
+    this.canvas.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+
+    return () => {
+      this.canvas.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }
+
+  public onResize(callback: () => void): () => void {
+    window.addEventListener('resize', callback);
+    return () => window.removeEventListener('resize', callback);
+  }
+
+  public getStorageItem(key: string): string | null {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  public setStorageItem(key: string, value: string): void {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  public vibrate(style: 'light' | 'medium' | 'heavy'): void {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      const ms = style === 'light' ? 12 : style === 'medium' ? 24 : 42;
+      navigator.vibrate(ms);
+    }
+  }
+
+  public playSound(name: SoundEffectName, pitchStep?: number): void {
+    this.synth.play(name, pitchStep);
+  }
+
+  public setMuted(muted: boolean): void {
+    this.synth.setMuted(muted);
+  }
+
+  public isMuted(): boolean {
+    return this.synth.isMuted();
+  }
+
+  public async shareGame(title: string, score: number): Promise<boolean> {
+    const shareText = `${title}：我在本局合成获得了 ${score} 分！快来挑战吧！`;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareText);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  public showRewardedVideoRaw(
+    scene: RewardedAdScene,
+    rewardDesc: string,
+  ): Promise<RewardedAdResult> {
+    return this.adBridge.showRewardedVideo(scene, rewardDesc);
+  }
+
+  public showBannerRaw(): void {
+    this.adBridge.setBannerVisible(true);
+  }
+
+  public hideBannerRaw(): void {
+    this.adBridge.setBannerVisible(false);
+  }
+
+  public showInterstitialRaw(scene: string): Promise<InterstitialResult> {
+    return this.adBridge.showInterstitial(scene);
+  }
+
+  public trackEventRaw(_event: AnalyticsEvent): void {
+    // Web 模式下由 AdManager 订阅并展示在 IAA 调试台中
+  }
+}

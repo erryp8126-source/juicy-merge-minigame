@@ -1,0 +1,171 @@
+import type { PropType } from '../config/adConfig';
+import type { ThemeId } from '../config/themes';
+
+export const VIRTUAL_W = 420;
+export const VIRTUAL_H = 780;
+
+export const JAR_RECT = {
+  left: 26,
+  right: 394,
+  top: 158,
+  bottom: 608,
+  width: 368,
+  height: 450,
+} as const;
+
+export const DANGER_Y = 216;
+export const DROPPER_Y = 136;
+export const DANGER_LIMIT_SEC = 3.0;
+
+export const BANNER_SAFE_RECT = {
+  x: 18,
+  y: 716,
+  w: 384,
+  h: 58,
+} as const;
+
+export interface FruitBody {
+  id: number;
+  level: number;
+  isRainbow: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  mass: number;
+  angle: number;
+  angularVel: number;
+  age: number;
+  hasCollided: boolean;
+  scaleAnim: number;
+  scaleVel: number;
+  happyTimer: number;
+  blinkTimer: number;
+  isBlinking: boolean;
+  inDanger: boolean;
+  merging: boolean;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  shape: 'circle' | 'ring' | 'star' | 'confetti';
+  rotation: number;
+  rotSpeed: number;
+}
+
+export interface FloatingText {
+  text: string;
+  x: number;
+  y: number;
+  vy: number;
+  color: string;
+  strokeColor: string;
+  fontSize: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface FruitSnapshot {
+  id: number;
+  level: number;
+  isRainbow: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  angularVel: number;
+  age: number;
+  hasCollided: boolean;
+}
+
+export interface BoardSnapshot {
+  fruits: FruitSnapshot[];
+  score: number;
+  maxLevelReached: number;
+  currentLevel: number;
+  currentIsRainbow: boolean;
+  nextLevel: number;
+}
+
+export type GamePhase =
+  | 'playing'
+  | 'hammer_target'
+  | 'prop_modal'
+  | 'revive_prompt'
+  | 'game_over'
+  | 'skin_shop';
+
+export interface UIButtonRect {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  disabled?: boolean;
+}
+
+export interface RunPropState {
+  freeLeft: number;
+  adUsed: number;
+}
+
+export interface SaveData {
+  bestScore: number;
+  coins: number;
+  activeTheme: ThemeId;
+  unlockedThemes: ThemeId[];
+  themeAdProgress: Record<ThemeId, number>;
+  muted: boolean;
+  totalWatermelons: number;
+  totalGames: number;
+}
+
+export interface GameRenderState {
+  phase: GamePhase;
+  themeId: ThemeId;
+  score: number;
+  displayScore: number;
+  bestScore: number;
+  isNewBest: boolean;
+  coins: number;
+  muted: boolean;
+  fruits: FruitBody[];
+  particles: Particle[];
+  floatingTexts: FloatingText[];
+  aimX: number;
+  canDrop: boolean;
+  currentLevel: number;
+  currentIsRainbow: boolean;
+  nextLevel: number;
+  comboCount: number;
+  comboTimer: number;
+  dangerTimer: number;
+  reviveSafeTimer: number;
+  revivesUsed: number;
+  maxRevives: number;
+  maxLevelReached: number;
+  runCoinsEarned: number;
+  doubleCoinsClaimed: boolean;
+  canUndo: boolean;
+  props: Record<PropType, RunPropState>;
+  pendingPropModal: PropType | null;
+  shakeVisualTimer: number;
+  flashAlpha: number;
+  flashColor: string;
+  elapsed: number;
+  toastText: string;
+  toastTimer: number;
+  unlockedThemes: ThemeId[];
+  themeAdProgress: Record<ThemeId, number>;
+  platformName: 'wechat' | 'douyin' | 'web';
+}

@@ -1,0 +1,565 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', sans-serif;
+  background: radial-gradient(circle at top, #27203d 0%, #131122 100%);
+  color: #f8fafc;
+}
+
+#app {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+#phone-shell {
+  position: relative;
+  height: min(96vh, 840px);
+  aspect-ratio: 420 / 780;
+  max-width: 100%;
+  border-radius: 28px;
+  overflow: hidden;
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.55),
+    0 0 0 6px rgba(255, 255, 255, 0.08);
+  background: #fff7e6;
+}
+
+@media (max-width: 500px) {
+  #app {
+    padding: 0;
+  }
+  #phone-shell {
+    width: 100vw;
+    height: 100dvh;
+    aspect-ratio: auto;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+#game-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ==================== 底部模拟 Banner 广告位（严格对齐安全预留区） ==================== */
+#web-banner-slot {
+  position: absolute;
+  left: 4.3%;
+  right: 4.3%;
+  bottom: 0.9%;
+  height: 7.4%;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #1e293b 0%, #334155 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  gap: 8px;
+  color: #f8fafc;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.28);
+  z-index: 15;
+}
+
+.banner-badge {
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.banner-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.banner-title {
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.banner-sub {
+  font-size: 9px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.banner-cta {
+  font-size: 10px;
+  font-weight: 700;
+  background: #38bdf8;
+  color: #0f172a;
+  padding: 4px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.banner-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px;
+  line-height: 1;
+}
+
+.banner-close:hover {
+  color: #ffffff;
+}
+
+/* ==================== 模拟激励视频 & 插屏全屏广告层 ==================== */
+#web-ad-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  background: #090d1a;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #ffffff;
+  overflow: hidden;
+  animation: fadeIn 0.2s ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ad-video-stage {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 16px;
+  background: radial-gradient(circle at 30% 20%, #3b2d7a 0%, #141736 55%, #090d1a 100%);
+}
+
+.ad-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 2;
+}
+
+.ad-timer-pill {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ad-timer-pill.done {
+  background: rgba(16, 185, 129, 0.92);
+  border-color: #a7f3d0;
+}
+
+.ad-close-btn {
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ad-close-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ad-creative {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 18px;
+  gap: 14px;
+}
+
+.ad-platform-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.ad-hero-icon {
+  width: 86px;
+  height: 86px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #ff6b35 0%, #f59e0b 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 42px;
+  box-shadow: 0 12px 32px rgba(245, 158, 11, 0.4);
+  animation: pulseFloat 2s ease-in-out infinite;
+}
+
+@keyframes pulseFloat {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.04);
+  }
+}
+
+.ad-creative h3 {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.ad-creative p {
+  font-size: 13px;
+  color: #cbd5e1;
+  line-height: 1.5;
+  max-width: 280px;
+}
+
+.ad-reward-chip {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #a7f3d0;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 14px;
+  border-radius: 12px;
+}
+
+.ad-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.ad-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #4ade80);
+  transition: width 0.25s linear;
+}
+
+.ad-footer-card {
+  background: rgba(15, 23, 42, 0.92);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ad-footer-text {
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.ad-footer-text strong {
+  display: block;
+  color: #f8fafc;
+  font-size: 12px;
+}
+
+.ad-fake-cta {
+  background: #16a34a;
+  color: #ffffff;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* 提前关闭挽留二次确认窗 */
+.ad-confirm-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 10;
+}
+
+.ad-confirm-box {
+  width: 100%;
+  max-width: 300px;
+  background: #ffffff;
+  color: #1e293b;
+  border-radius: 20px;
+  padding: 20px;
+  text-align: center;
+}
+
+.ad-confirm-box h4 {
+  font-size: 17px;
+  font-weight: 800;
+  margin-bottom: 8px;
+}
+
+.ad-confirm-box p {
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+
+.ad-confirm-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.ad-confirm-actions button {
+  flex: 1;
+  border: none;
+  border-radius: 999px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-abandon {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.btn-continue {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+/* 插屏广告弹窗 */
+.interstitial-wrap {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.76);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.interstitial-card {
+  width: 100%;
+  max-width: 310px;
+  background: linear-gradient(160deg, #1e293b 0%, #0f172a 100%);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 22px;
+  padding: 20px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.interstitial-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+/* ==================== 商业化 IAA 调试抽屉（仅 Web 开发预览） ==================== */
+#debug-toggle-btn {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(8px);
+}
+
+#debug-toggle-btn:hover {
+  background: #1e293b;
+}
+
+#debug-drawer {
+  position: fixed;
+  top: 56px;
+  right: 14px;
+  width: 316px;
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 18px;
+  padding: 14px;
+  color: #e2e8f0;
+  font-size: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+}
+
+.dbg-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 800;
+  margin-bottom: 10px;
+  color: #ffffff;
+}
+
+.dbg-section {
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+.dbg-section h5 {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dbg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.dbg-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.dbg-btn {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(51, 65, 85, 0.6);
+  color: #f8fafc;
+  border-radius: 10px;
+  padding: 7px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.dbg-btn:hover {
+  background: rgba(71, 85, 105, 0.85);
+}
+
+.dbg-btn.active {
+  background: #2563eb;
+  border-color: #60a5fa;
+}
+
+.dbg-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dbg-stat-card {
+  background: rgba(30, 41, 59, 0.85);
+  border-radius: 10px;
+  padding: 7px 6px;
+  text-align: center;
+}
+
+.dbg-stat-card .num {
+  display: block;
+  font-size: 15px;
+  font-weight: 800;
+  color: #38bdf8;
+}
+
+.dbg-stat-card .lbl {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+.dbg-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: #cbd5e1;
+}
+
+.dbg-log-item {
+  background: rgba(30, 41, 59, 0.7);
+  padding: 4px 6px;
+  border-radius: 6px;
+}

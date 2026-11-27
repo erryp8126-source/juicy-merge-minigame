@@ -1,0 +1,1161 @@
+import { AD_CONFIG, type PropType, type RewardedAdScene } from '../config/adConfig';
+import { THEMES, TIER_RADII, TIER_SCORES, type ThemeId } from '../config/themes';
+import type { AdManager } from '../platform/AdManager';
+import type { IPlatformAdapter } from '../platform/types';
+import { PhysicsEngine } from './PhysicsEngine';
+import { GameRenderer, type ViewportTransform } from './Renderer';
+import { GameStore } from './Store';
+import {
+  DANGER_LIMIT_SEC,
+  DANGER_Y,
+  DROPPER_Y,
+  JAR_RECT,
+  VIRTUAL_W,
+  type BoardSnapshot,
+  type FloatingText,
+  type FruitBody,
+  type GamePhase,
+  type GameRenderState,
+  type Particle,
+  type RunPropState,
+} from './types';
+
+const DROP_COOLDOWN_SEC = 0.38;
+const COMBO_WINDOW_SEC = 1.65;
+
+export class GameEngine {
+  private readonly adapter: IPlatformAdapter;
+  private readonly adManager: AdManager;
+  private readonly store: GameStore;
+  private readonly physics = new PhysicsEngine();
+  private readonly renderer = new GameRenderer();
+  private readonly ctx: CanvasRenderingContext2D;
+
+  private transform: ViewportTransform = { scale: 1, offsetX: 0, offsetY: 0, width: 420, height: 780 };
+  private rafId = 0;
+  private lastTimestamp = 0;
+  private unbindInput: (() => void) | null = null;
+  private unbindResize: (() => void) | null = null;
+
+  private phase: GamePhase = 'playing';
+  private shopReturnPhase: 'playing' | 'game_over' = 'playing';
+  private pendingPropModal: PropType | null = null;
+
+  private fruits: FruitBody[] = [];
+  private particles: Particle[] = [];
+  private floatingTexts: FloatingText[] = [];
+  private lastSnapshot: BoardSnapshot | null = null;
+
+  private score = 0;
+  private displayScore = 0;
+  private isNewBest = false;
+  private maxLevelReached = 0;
+  private runCoinsEarned = 0;
+  private doubleCoinsClaimed = false;
+
+  private aimX = VIRTUAL_W * 0.5;
+  private isDraggingDrop = false;
+  private dropCooldown = 0;
+  private currentLevel = 0;
+  private currentIsRainbow = false;
+  private nextLevel = 1;
+
+  private comboCount = 0;
+  private comboTimer = 0;
+  private dangerTimer = 0;
+  private lastWarningBeepSec = 0;
+  private reviveSafeTimer = 0;
+  private revivesUsed = 0;
+
+  private shakeVisualTimer = 0;
+  private flashAlpha = 0;
+  private flashColor = '#FFFFFF';
+  private elapsed = 0;
+  private toastText = '';
+  private toastTimer = 0;
+
+  private props: Record<PropType, RunPropState> = this.createInitialProps();
+
+  constructor(adapter: IPlatformAdapter, adManager: AdManager) {
+    this.adapter = adapter;
+    this.adManager = adManager;
+    this.store = new GameStore(adapter);
+
+    const canvas = adapter.getCanvas();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('无法获取 Canvas 2D 渲染上下文');
+    }
+    this.ctx = ctx;
+
+    this.handleResize();
+    this.startNewRun(false);
+  }
+
+  public start(): void {
+    this.unbindResize = this.adapter.onResize(() => this.handleResize());
+    this.unbindInput = this.adapter.bindPointerEvents({
+      onDown: (x, y) => this.onPointerDown(x, y),
+      onMove: (x, y) => this.onPointerMove(x, y),
+      onUp: (x, y) => this.onPointerUp(x, y),
+      onCancel: () => {
+        this.isDraggingDrop = false;
+      },
+    });
+
+    // 展示底部安全区 Banner 广告
+    this.adManager.showBanner();
+    this.lastTimestamp = Date.now();
+    this.loop();
+  }
+
+  public destroy(): void {
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.unbindInput?.();
+    this.unbindResize?.();
+    this.adManager.hideBanner();
+  }
+
+  public handleResize(): void {
+    const vp = this.adapter.getViewport();
+    const canvas = this.adapter.getCanvas();
+    canvas.width = Math.round(vp.width * vp.pixelRatio);
+    canvas.height = Math.round(vp.height * vp.pixelRatio);
+    if (canvas.style) {
+      canvas.style.width = `${vp.width}px`;
+      canvas.style.height = `${vp.height}px`;
+    }
+    this.ctx.setTransform(vp.pixelRatio, 0, 0, vp.pixelRatio, 0, 0);
+    this.transform = this.renderer.computeTransform(vp.width, vp.height);
+  }
+
+  private createInitialProps(): Record<PropType, RunPropState> {
+    return {
+      hammer: { freeLeft: AD_CONFIG.props.hammer.initialFreePerRun, adUsed: 0 },
+      rainbow: { freeLeft: AD_CONFIG.props.rainbow.initialFreePerRun, adUsed: 0 },
+      shake: { freeLeft: AD_CONFIG.props.shake.initialFreePerRun, adUsed: 0 },
+      undo: { freeLeft: AD_CONFIG.props.undo.initialFreePerRun, adUsed: 0 },
+    };
+  }
+
+  public startNewRun(trackEvent = true): void {
+    this.phase = 'playing';
+    this.pendingPropModal = null;
+    this.fruits = [];
+    this.particles = [];
+    this.floatingTexts = [];
+    this.lastSnapshot = null;
+
+    this.score = 0;
+    this.displayScore = 0;
+    this.isNewBest = false;
+    this.maxLevelReached = 0;
+    this.runCoinsEarned = 0;
+    this.doubleCoinsClaimed = false;
+
+    this.aimX = VIRTUAL_W * 0.5;
+    this.isDraggingDrop = false;
+    this.dropCooldown = 0;
+    this.currentLevel = this.rollNextDropLevel();
+    this.currentIsRainbow = false;
+    this.nextLevel = this.rollNextDropLevel();
+
+    this.comboCount = 0;
+    this.comboTimer = 0;
+    this.dangerTimer = 0;
+    this.lastWarningBeepSec = 0;
+    this.reviveSafeTimer = 0;
+    this.revivesUsed = 0;
+    this.props = this.createInitialProps();
+
+    if (trackEvent) {
+      this.adManager.track('game_start', { theme: this.store.getData().activeTheme });
+    }
+  }
+
+  private rollNextDropLevel(): number {
+    const r = Math.random();
+    if (this.score < 80) {
+      if (r < 0.45) return 0;
+      if (r < 0.8) return 1;
+      return 2;
+    }
+    if (this.score < 280) {
+      if (r < 0.3) return 0;
+      if (r < 0.58) return 1;
+      if (r < 0.84) return 2;
+      return 3;
+    }
+    if (r < 0.24) return 0;
+    if (r < 0.48) return 1;
+    if (r < 0.72) return 2;
+    if (r < 0.9) return 3;
+    return 4;
+  }
+
+  private toVirtual(clientX: number, clientY: number): { x: number; y: number } {
+    return {
+      x: (clientX - this.transform.offsetX) / this.transform.scale,
+      y: (clientY - this.transform.offsetY) / this.transform.scale,
+    };
+  }
+
+  private clampAimX(vx: number): number {
+    const r = this.currentIsRainbow ? 25 : TIER_RADII[this.currentLevel];
+    return Math.max(JAR_RECT.left + r + 2, Math.min(JAR_RECT.right - r - 2, vx));
+  }
+
+  private hitTestButton(vx: number, vy: number): string | null {
+    const buttons = this.renderer.getButtons();
+    // 反向遍历确保上层按钮优先响应
+    for (let i = buttons.length - 1; i >= 0; i--) {
+      const b = buttons[i];
+      if (vx >= b.x && vx <= b.x + b.w && vy >= b.y && vy <= b.y + b.h) {
+        return b.disabled ? '__DISABLED__' : b.id;
+      }
+    }
+    return null;
+  }
+
+  private onPointerDown(clientX: number, clientY: number): void {
+    if (this.adManager.isBusy()) return;
+    const { x, y } = this.toVirtual(clientX, clientY);
+
+    // 1. 优先判定按钮点击
+    const btnId = this.hitTestButton(x, y);
+    if (btnId) {
+      if (btnId !== '__DISABLED__') {
+        this.adapter.playSound('button');
+        this.handleButtonClick(btnId);
+      }
+      return;
+    }
+
+    // 2. 锤子模式：点选容器内任意水果直接消除
+    if (this.phase === 'hammer_target') {
+      const hit = this.findFruitAt(x, y);
+      if (hit) {
+        this.executeHammerOnFruit(hit);
+      }
+      return;
+    }
+
+    // 3. 正常游戏模式：仅在容器及投放区按下才触发拖动瞄准
+    if (this.phase === 'playing') {
+      if (y >= 74 && y <= JAR_RECT.bottom + 8 && x >= JAR_RECT.left - 14 && x <= JAR_RECT.right + 14) {
+        this.isDraggingDrop = true;
+        this.aimX = this.clampAimX(x);
+      }
+    }
+  }
+
+  private onPointerMove(clientX: number, clientY: number): void {
+    if (this.adManager.isBusy() || this.phase !== 'playing') return;
+    const { x, y } = this.toVirtual(clientX, clientY);
+    if (this.isDraggingDrop || (y >= 74 && y <= JAR_RECT.bottom)) {
+      this.aimX = this.clampAimX(x);
+    }
+  }
+
+  private onPointerUp(clientX: number, clientY: number): void {
+    if (this.adManager.isBusy() || !this.isDraggingDrop) return;
+    this.isDraggingDrop = false;
+    if (this.phase !== 'playing') return;
+
+    const { x } = this.toVirtual(clientX, clientY);
+    this.aimX = this.clampAimX(x);
+    this.tryDropCurrentFruit();
+  }
+
+  private tryDropCurrentFruit(): void {
+    if (this.dropCooldown > 0) return;
+
+    // 投放前记录快照（用于「撤回」道具精准回退）
+    this.saveUndoSnapshot();
+
+    const fruit = this.physics.createFruit(this.currentLevel, this.aimX, DROPPER_Y, {
+      isRainbow: this.currentIsRainbow,
+      vy: 60,
+      initialScale: 0.92,
+    });
+    this.fruits.push(fruit);
+
+    this.adapter.playSound('drop');
+    this.adapter.vibrate('light');
+
+    this.dropCooldown = DROP_COOLDOWN_SEC;
+    this.currentIsRainbow = false;
+    this.currentLevel = this.nextLevel;
+    this.nextLevel = this.rollNextDropLevel();
+    this.aimX = this.clampAimX(this.aimX);
+  }
+
+  private saveUndoSnapshot(): void {
+    this.lastSnapshot = {
+      fruits: this.fruits.map((f) => ({
+        id: f.id,
+        level: f.level,
+        isRainbow: f.isRainbow,
+        x: f.x,
+        y: f.y,
+        vx: f.vx,
+        vy: f.vy,
+        angle: f.angle,
+        angularVel: f.angularVel,
+        age: f.age,
+        hasCollided: f.hasCollided,
+      })),
+      score: this.score,
+      maxLevelReached: this.maxLevelReached,
+      currentLevel: this.currentLevel,
+      currentIsRainbow: this.currentIsRainbow,
+      nextLevel: this.nextLevel,
+    };
+  }
+
+  private findFruitAt(vx: number, vy: number): FruitBody | null {
+    let best: FruitBody | null = null;
+    let bestDist = Infinity;
+    for (const f of this.fruits) {
+      const dx = vx - f.x;
+      const dy = vy - f.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d <= f.radius + 8 && d < bestDist) {
+        best = f;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  private handleButtonClick(id: string): void {
+    // 顶部 HUD
+    if (id === 'hud_mute') {
+      const nextMuted = !this.store.getData().muted;
+      this.store.setMuted(nextMuted);
+      this.showToast(nextMuted ? '🔇 音效已静音' : '🔊 音效已开启');
+      return;
+    }
+    if (id === 'hud_restart') {
+      this.startNewRun(true);
+      this.showToast('🔄 已开始新的一局');
+      return;
+    }
+    if (id === 'hud_skin') {
+      this.shopReturnPhase = 'playing';
+      this.phase = 'skin_shop';
+      return;
+    }
+
+    // 锤子模式取消（不扣除已持有的锤子次数）
+    if (id === 'hammer_cancel') {
+      this.phase = 'playing';
+      return;
+    }
+
+    // 通用关闭模态窗
+    if (id === 'modal_close') {
+      if (this.phase === 'skin_shop') {
+        this.phase = this.shopReturnPhase;
+      } else if (this.phase === 'prop_modal') {
+        this.pendingPropModal = null;
+        this.phase = 'playing';
+      }
+      return;
+    }
+
+    // 底部 4 大道具栏
+    if (id.startsWith('prop_') && !id.startsWith('prop_modal_')) {
+      const propId = id.replace('prop_', '') as PropType;
+      this.onClickPropButton(propId);
+      return;
+    }
+
+    // 道具获取弹窗
+    if (id === 'prop_modal_ad' && this.pendingPropModal) {
+      void this.acquirePropViaAd(this.pendingPropModal);
+      return;
+    }
+    if (id === 'prop_modal_coin' && this.pendingPropModal) {
+      this.acquirePropViaCoins(this.pendingPropModal);
+      return;
+    }
+
+    // 复活弹窗
+    if (id === 'revive_watch_ad') {
+      void this.handleReviveWatchAd();
+      return;
+    }
+    if (id === 'revive_give_up') {
+      this.enterGameOver();
+      return;
+    }
+
+    // 结算弹窗
+    if (id === 'gameover_double_coins') {
+      void this.handleDoubleCoinsAd();
+      return;
+    }
+    if (id === 'gameover_restart') {
+      this.startNewRun(true);
+      return;
+    }
+    if (id === 'gameover_share') {
+      void this.handleShareScore();
+      return;
+    }
+    if (id === 'gameover_open_shop') {
+      this.shopReturnPhase = 'game_over';
+      this.phase = 'skin_shop';
+      return;
+    }
+
+    // 皮肤商店操作
+    if (id.startsWith('skin_select_')) {
+      const tid = id.replace('skin_select_', '') as ThemeId;
+      if (this.store.setActiveTheme(tid)) {
+        this.adapter.playSound('unlock');
+        this.showToast(`✨ 已切换主题：${THEMES[tid].name}`);
+      }
+      return;
+    }
+    if (id.startsWith('skin_ad_')) {
+      const tid = id.replace('skin_ad_', '') as ThemeId;
+      void this.handleUnlockSkinViaAd(tid);
+      return;
+    }
+    if (id.startsWith('skin_buy_')) {
+      const tid = id.replace('skin_buy_', '') as ThemeId;
+      this.handleBuySkinWithCoins(tid);
+      return;
+    }
+  }
+
+  private onClickPropButton(propId: PropType): void {
+    // 校验道具前置条件
+    if (propId === 'hammer') {
+      if (this.phase === 'hammer_target') {
+        this.phase = 'playing';
+        return;
+      }
+      if (this.fruits.length === 0) {
+        this.showToast('场上还没有可消除的水果');
+        return;
+      }
+    }
+    if (propId === 'rainbow' && this.currentIsRainbow) {
+      this.showToast('🌈 当前已经装填了万能彩球！');
+      return;
+    }
+    if (propId === 'shake' && this.fruits.length === 0) {
+      this.showToast('场上还没有可摇晃的水果');
+      return;
+    }
+    if (propId === 'undo' && !this.lastSnapshot) {
+      this.showToast('暂无可撤回的上一步');
+      return;
+    }
+
+    const pState = this.props[propId];
+    if (pState.freeLeft > 0) {
+      if (propId === 'hammer') {
+        // 锤子进入选目标模式，实际砸碎时才扣除 freeLeft
+        this.phase = 'hammer_target';
+      } else {
+        pState.freeLeft -= 1;
+        this.activateInstantProp(propId);
+      }
+      return;
+    }
+
+    // 免费次数用尽 -> 弹出商业化获取弹窗（🎬 看视频免费 / 🪙 金币兑换）
+    this.pendingPropModal = propId;
+    this.phase = 'prop_modal';
+  }
+
+  private async acquirePropViaAd(propId: PropType): Promise<void> {
+    const rule = AD_CONFIG.props[propId];
+    const pState = this.props[propId];
+    if (pState.adUsed >= rule.maxAdUsesPerRun) {
+      this.showToast('本局该道具的视频免费次数已达上限');
+      return;
+    }
+
+    const scene = `prop_${propId}` as RewardedAdScene;
+    const res = await this.adManager.showRewardedVideo(scene, `免费使用【${rule.label}】1 次`);
+    if (!res.rewarded) {
+      this.showToast(res.message || '完整观看视频即可免费领取道具');
+      return;
+    }
+
+    pState.adUsed += 1;
+    this.pendingPropModal = null;
+    this.adManager.track('prop_used', { prop: propId, source: 'rewarded_ad' });
+
+    if (propId === 'hammer') {
+      pState.freeLeft += 1;
+      this.phase = 'hammer_target';
+      this.showToast('🔨 锤子已就绪！点击任意水果消除');
+    } else {
+      this.phase = 'playing';
+      this.activateInstantProp(propId);
+    }
+  }
+
+  private acquirePropViaCoins(propId: PropType): void {
+    const rule = AD_CONFIG.props[propId];
+    if (!this.store.spendCoins(rule.coinCost)) {
+      this.showToast('金币不足，可以看视频免费使用哦！');
+      return;
+    }
+
+    this.pendingPropModal = null;
+    this.adManager.track('prop_used', { prop: propId, source: 'coins' });
+
+    if (propId === 'hammer') {
+      this.props.hammer.freeLeft += 1;
+      this.phase = 'hammer_target';
+      this.showToast('🔨 锤子已就绪！点击任意水果消除');
+    } else {
+      this.phase = 'playing';
+      this.activateInstantProp(propId);
+    }
+  }
+
+  private activateInstantProp(propId: PropType): void {
+    if (propId === 'rainbow') {
+      this.currentIsRainbow = true;
+      this.aimX = this.clampAimX(this.aimX);
+      this.adapter.playSound('unlock');
+      this.adapter.vibrate('medium');
+      this.showToast('🌈 万能彩球已装填！碰谁升级谁');
+    } else if (propId === 'shake') {
+      this.physics.applyShakeImpulse(this.fruits);
+      this.shakeVisualTimer = 0.5;
+      this.adapter.playSound('shake');
+      this.adapter.vibrate('heavy');
+      this.showToast('📳 摇一摇！触发连锁滚动');
+    } else if (propId === 'undo') {
+      if (!this.lastSnapshot) return;
+      const snap = this.lastSnapshot;
+      this.fruits = snap.fruits.map((sf) => {
+        const b = this.physics.createFruit(sf.level, sf.x, sf.y, {
+          isRainbow: sf.isRainbow,
+          vx: sf.vx * 0.3,
+          vy: sf.vy * 0.3,
+          hasCollided: sf.hasCollided,
+        });
+        b.angle = sf.angle;
+        b.angularVel = sf.angularVel * 0.3;
+        b.age = sf.age;
+        return b;
+      });
+      this.score = snap.score;
+      this.displayScore = snap.score;
+      this.maxLevelReached = snap.maxLevelReached;
+      this.currentLevel = snap.currentLevel;
+      this.currentIsRainbow = snap.currentIsRainbow;
+      this.nextLevel = snap.nextLevel;
+      this.lastSnapshot = null;
+      this.dangerTimer = 0;
+      this.adapter.playSound('undo');
+      this.adapter.vibrate('light');
+      this.showToast('↩️ 已撤回上一次投放');
+    }
+  }
+
+  private executeHammerOnFruit(target: FruitBody): void {
+    const idx = this.fruits.indexOf(target);
+    if (idx === -1) return;
+
+    this.props.hammer.freeLeft = Math.max(0, this.props.hammer.freeLeft - 1);
+    this.fruits.splice(idx, 1);
+    this.phase = 'playing';
+    this.dangerTimer = 0;
+
+    const theme = THEMES[this.store.getData().activeTheme];
+    const color = target.isRainbow
+      ? '#C084FC'
+      : theme.items[Math.max(0, Math.min(10, target.level))].baseColor;
+    this.spawnBurstParticles(target.x, target.y, color, target.radius, 18);
+    this.spawnFloatingText('🔨 消除!', target.x, target.y, '#EF4444', '#FFFFFF', 18);
+    this.shakeVisualTimer = 0.22;
+    this.adapter.playSound('hammer');
+    this.adapter.vibrate('heavy');
+  }
+
+  private async handleReviveWatchAd(): Promise<void> {
+    if (this.revivesUsed >= AD_CONFIG.revive.maxPerRun) {
+      this.enterGameOver();
+      return;
+    }
+
+    const res = await this.adManager.showRewardedVideo(
+      'revive',
+      `清空上方危险水果 + ${AD_CONFIG.revive.safeSeconds}秒无敌护盾`,
+    );
+    if (!res.rewarded) {
+      this.showToast(res.message || '未完整观看视频，暂未复活');
+      return;
+    }
+
+    this.revivesUsed += 1;
+    this.adManager.track('revive_used', {
+      reviveIndex: this.revivesUsed,
+      score: this.score,
+    });
+
+    // 清空容器上半区所有危险水果（确保留出充裕空间）
+    const clearCutoffY = JAR_RECT.top + JAR_RECT.height * AD_CONFIG.revive.clearTopRatio;
+    const theme = THEMES[this.store.getData().activeTheme];
+
+    // 优先清除高度在警戒/上半区的水果；若水果都很小则至少清除最高处的 45%
+    const sortedByTop = [...this.fruits].sort((a, b) => a.y - a.radius - (b.y - b.radius));
+    const toRemove = new Set<number>();
+    for (const f of this.fruits) {
+      if (f.y - f.radius < clearCutoffY) {
+        toRemove.add(f.id);
+      }
+    }
+    const minRemoveCount = Math.max(3, Math.ceil(this.fruits.length * 0.42));
+    for (let i = 0; i < sortedByTop.length && toRemove.size < minRemoveCount; i++) {
+      toRemove.add(sortedByTop[i].id);
+    }
+
+    let bonusScore = 0;
+    const remaining: FruitBody[] = [];
+    for (const f of this.fruits) {
+      if (toRemove.has(f.id)) {
+        const color = f.isRainbow
+          ? '#FDE047'
+          : theme.items[Math.max(0, Math.min(10, f.level))].baseColor;
+        bonusScore += f.isRainbow ? 20 : TIER_SCORES[Math.max(0, Math.min(10, f.level))];
+        this.spawnBurstParticles(f.x, f.y, color, f.radius, 12);
+      } else {
+        f.inDanger = false;
+        remaining.push(f);
+      }
+    }
+    this.fruits = remaining;
+
+    if (bonusScore > 0) {
+      this.addScore(bonusScore);
+      this.spawnFloatingText(`⚡ 复活爆破 +${bonusScore}`, VIRTUAL_W * 0.5, DANGER_Y + 40, '#F59E0B', '#FFFFFF', 22);
+    }
+
+    this.dangerTimer = 0;
+    this.reviveSafeTimer = AD_CONFIG.revive.safeSeconds;
+    this.flashColor = '#FEF08A';
+    this.flashAlpha = 0.65;
+    this.phase = 'playing';
+    this.adapter.playSound('revive');
+    this.adapter.vibrate('heavy');
+    this.showToast(`✨ 复活成功！已清除 ${toRemove.size} 个危险水果`);
+  }
+
+  private enterGameOver(): void {
+    this.phase = 'game_over';
+    this.dangerTimer = 0;
+    this.runCoinsEarned = Math.max(15, Math.floor(this.score / 25));
+    this.doubleCoinsClaimed = false;
+
+    this.store.addCoins(this.runCoinsEarned);
+    this.store.recordGameComplete();
+    this.adapter.playSound('gameover');
+
+    this.adManager.track('game_over', {
+      score: this.score,
+      bestScore: this.store.getData().bestScore,
+      revivesUsed: this.revivesUsed,
+      maxLevel: this.maxLevelReached,
+    });
+
+    // 延迟少许尝试触发符合频控的局间插屏广告
+    setTimeout(() => {
+      if (this.phase === 'game_over') {
+        void this.adManager.maybeShowGameOverInterstitial();
+      }
+    }, 450);
+  }
+
+  private async handleDoubleCoinsAd(): Promise<void> {
+    if (this.doubleCoinsClaimed) return;
+    const res = await this.adManager.showRewardedVideo(
+      'double_coins',
+      `额外领取 +${this.runCoinsEarned} 金币（双倍结算）`,
+    );
+    if (!res.rewarded) {
+      this.showToast(res.message || '完整观看视频才能领取双倍金币哦');
+      return;
+    }
+
+    this.doubleCoinsClaimed = true;
+    this.store.addCoins(this.runCoinsEarned);
+    this.adapter.playSound('coin');
+    this.adapter.vibrate('medium');
+    this.spawnConfetti(VIRTUAL_W * 0.5, 360, 26);
+    this.showToast(`🎉 额外领取 +${this.runCoinsEarned} 金币！`);
+  }
+
+  private async handleUnlockSkinViaAd(themeId: ThemeId): Promise<void> {
+    const theme = THEMES[themeId];
+    const currentProg = this.store.getData().themeAdProgress[themeId] || 0;
+    const res = await this.adManager.showRewardedVideo(
+      'unlock_skin',
+      `解锁【${theme.name}】主题进度 (${currentProg + 1}/${theme.unlockAdsRequired})`,
+    );
+    if (!res.rewarded) {
+      this.showToast(res.message || '完整观看视频可累计皮肤解锁进度');
+      return;
+    }
+
+    const result = this.store.incrementThemeAdProgress(themeId, theme.unlockAdsRequired);
+    if (result.unlocked) {
+      this.adapter.playSound('unlock');
+      this.adapter.vibrate('heavy');
+      this.spawnConfetti(VIRTUAL_W * 0.5, 340, 32);
+      this.adManager.track('skin_unlocked', { theme: themeId, source: 'rewarded_ad' });
+      this.showToast(`🎉 已永久解锁并切换：${theme.name}！`);
+    } else {
+      this.adapter.playSound('coin');
+      this.showToast(`🎬 解锁进度 +1（${result.progress}/${theme.unlockAdsRequired}），再看 1 次即可解锁！`);
+    }
+  }
+
+  private handleBuySkinWithCoins(themeId: ThemeId): void {
+    const theme = THEMES[themeId];
+    if (!this.store.spendCoins(theme.unlockCoins)) {
+      this.showToast('金币不足，看 2 次激励视频也可免费解锁！');
+      return;
+    }
+    this.store.unlockTheme(themeId);
+    this.adapter.playSound('unlock');
+    this.adapter.vibrate('heavy');
+    this.spawnConfetti(VIRTUAL_W * 0.5, 340, 30);
+    this.adManager.track('skin_unlocked', { theme: themeId, source: 'coins' });
+    this.showToast(`🎉 兑换成功！已切换：${theme.name}`);
+  }
+
+  private async handleShareScore(): Promise<void> {
+    const ok = await this.adapter.shareGame('元气大西瓜', this.score);
+    this.adManager.track('share_click', { score: this.score });
+    if (this.adapter.platform === 'web') {
+      this.showToast(ok ? '📋 战绩文案已复制，快发给好友吧！' : '📤 微信/抖音小游戏端支持一键转发好友');
+    }
+  }
+
+  private addScore(points: number): void {
+    this.score += points;
+    if (this.store.updateBestScore(this.score)) {
+      this.isNewBest = true;
+    }
+  }
+
+  private showToast(msg: string): void {
+    this.toastText = msg;
+    this.toastTimer = 2.4;
+  }
+
+  private loop = (): void => {
+    const now = Date.now();
+    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
+    this.lastTimestamp = now;
+
+    this.update(dt);
+    this.renderFrame();
+
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private update(dt: number): void {
+    this.elapsed += dt;
+    if (this.toastTimer > 0) this.toastTimer = Math.max(0, this.toastTimer - dt);
+    if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.8);
+    if (this.shakeVisualTimer > 0) this.shakeVisualTimer = Math.max(0, this.shakeVisualTimer - dt);
+
+    // 平滑跳分动画
+    if (this.displayScore < this.score) {
+      this.displayScore += Math.max(1, (this.score - this.displayScore) * Math.min(1, dt * 12));
+      if (this.score - this.displayScore < 0.6) this.displayScore = this.score;
+    } else if (this.displayScore > this.score) {
+      this.displayScore = this.score;
+    }
+
+    this.updateParticles(dt);
+
+    // 非活跃弹窗暂停物理演进（保证玩家看广告或选道具时不会莫名其妙超时失败！）
+    const physicsActive = this.phase === 'playing' && !this.adManager.isBusy();
+    if (!physicsActive) return;
+
+    if (this.dropCooldown > 0) this.dropCooldown = Math.max(0, this.dropCooldown - dt);
+    if (this.reviveSafeTimer > 0) this.reviveSafeTimer = Math.max(0, this.reviveSafeTimer - dt);
+    if (this.comboTimer > 0) {
+      this.comboTimer = Math.max(0, this.comboTimer - dt);
+      if (this.comboTimer === 0) this.comboCount = 0;
+    }
+
+    const merges = this.physics.step(this.fruits, dt);
+    if (merges.length > 0) {
+      this.processMerges(merges);
+    }
+
+    // 警戒线检测
+    this.checkDangerLine(dt);
+  }
+
+  private processMerges(merges: ReturnType<PhysicsEngine['step']>): void {
+    const theme = THEMES[this.store.getData().activeTheme];
+    const removedIds = new Set<number>();
+    const spawned: FruitBody[] = [];
+
+    for (const m of merges) {
+      removedIds.add(m.a.id);
+      removedIds.add(m.b.id);
+
+      this.comboCount += 1;
+      this.comboTimer = COMBO_WINDOW_SEC;
+      const comboMul = Math.min(2, 1 + (this.comboCount - 1) * 0.15);
+
+      if (m.targetLevel >= 11) {
+        // 满级大西瓜再次合成（或彩虹球点大西瓜）-> 超级狂欢爆破！
+        const bonus = Math.round(3000 * comboMul);
+        this.addScore(bonus);
+        this.store.addCoins(60);
+        this.store.recordWatermelon();
+        this.flashColor = '#FEF08A';
+        this.flashAlpha = 0.7;
+        this.shakeVisualTimer = 0.45;
+        this.adapter.playSound('megaMerge');
+        this.adapter.vibrate('heavy');
+        this.spawnConfetti(m.x, m.y, 44);
+        this.spawnFloatingText(`🍉 满级大爆破 +${bonus}!`, m.x, m.y, '#F59E0B', '#FFFFFF', 24);
+        this.showToast('🎉 满级大爆破！额外奖励 +60 金币！');
+        continue;
+      }
+
+      const targetDef = theme.items[m.targetLevel];
+      const clampedX = Math.max(
+        JAR_RECT.left + targetDef.radius + 1,
+        Math.min(JAR_RECT.right - targetDef.radius - 1, m.x),
+      );
+      const clampedY = Math.min(JAR_RECT.bottom - targetDef.radius - 1, m.y);
+
+      const merged = this.physics.createFruit(m.targetLevel, clampedX, clampedY, {
+        vx: (m.a.vx + m.b.vx) * 0.25,
+        vy: Math.min(-60, (m.a.vy + m.b.vy) * 0.25),
+        initialScale: 0.42,
+        hasCollided: true,
+      });
+      merged.happyTimer = 1.1;
+      spawned.push(merged);
+
+      if (m.targetLevel > this.maxLevelReached) {
+        this.maxLevelReached = m.targetLevel;
+      }
+
+      const gained = Math.round(targetDef.score * comboMul);
+      this.addScore(gained);
+
+      this.spawnBurstParticles(clampedX, clampedY, targetDef.baseColor, targetDef.radius, 12 + m.targetLevel * 2);
+      this.physics.applyRadialPush(this.fruits, clampedX, clampedY, targetDef.radius, 140 + m.targetLevel * 18);
+
+      const label =
+        this.comboCount >= 2 ? `+${gained}  x${this.comboCount}!` : `+${gained}`;
+      this.spawnFloatingText(
+        label,
+        clampedX,
+        clampedY - targetDef.radius * 0.5,
+        this.comboCount >= 3 ? '#F59E0B' : '#FFFFFF',
+        targetDef.darkColor,
+        this.comboCount >= 3 ? 21 : 17,
+      );
+
+      if (m.targetLevel === 10) {
+        // 首次/每次合成大西瓜（或太阳/梦幻蛋糕）庆祝奖励！
+        this.store.addCoins(50);
+        this.store.recordWatermelon();
+        this.flashColor = '#FFFBEB';
+        this.flashAlpha = 0.55;
+        this.shakeVisualTimer = 0.35;
+        this.adapter.playSound('megaMerge');
+        this.adapter.vibrate('heavy');
+        this.spawnConfetti(clampedX, clampedY, 40);
+        this.showToast(`🏆 合成【${targetDef.name}】！奖励 +50 金币！`);
+      } else {
+        this.adapter.playSound('merge', m.targetLevel + Math.min(3, this.comboCount - 1));
+        this.adapter.vibrate(m.targetLevel >= 5 ? 'medium' : 'light');
+      }
+    }
+
+    this.fruits = this.fruits.filter((f) => !removedIds.has(f.id));
+    this.fruits.push(...spawned);
+  }
+
+  private checkDangerLine(dt: number): void {
+    let anyCrossed = false;
+    for (const f of this.fruits) {
+      // 仅检查已经碰撞稳定且出生超过 1.1 秒的水果，防止新下落的水果误触发
+      const crossed = f.hasCollided && f.age > 1.1 && f.y - f.radius < DANGER_Y;
+      f.inDanger = crossed;
+      if (crossed) anyCrossed = true;
+    }
+
+    if (anyCrossed && this.reviveSafeTimer <= 0) {
+      this.dangerTimer += dt;
+      const wholeSec = Math.floor(this.dangerTimer);
+      if (wholeSec > this.lastWarningBeepSec && this.dangerTimer < DANGER_LIMIT_SEC) {
+        this.lastWarningBeepSec = wholeSec;
+        this.adapter.playSound('warning');
+      }
+      if (this.dangerTimer >= DANGER_LIMIT_SEC) {
+        this.onOverflowTriggered();
+      }
+    } else {
+      this.dangerTimer = Math.max(0, this.dangerTimer - dt * 2.5);
+      if (this.dangerTimer === 0) this.lastWarningBeepSec = 0;
+    }
+  }
+
+  private onOverflowTriggered(): void {
+    this.isDraggingDrop = false;
+    if (this.revivesUsed < AD_CONFIG.revive.maxPerRun) {
+      this.phase = 'revive_prompt';
+      this.adapter.playSound('warning');
+      this.adapter.vibrate('heavy');
+      this.adManager.track('revive_prompt_shown', {
+        score: this.score,
+        revivesUsed: this.revivesUsed,
+      });
+    } else {
+      this.enterGameOver();
+    }
+  }
+
+  private spawnBurstParticles(
+    x: number,
+    y: number,
+    color: string,
+    radius: number,
+    count: number,
+  ): void {
+    // 扩散光环
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: Math.max(16, radius * 0.9),
+      color,
+      alpha: 0.75,
+      life: 0.36,
+      maxLife: 0.36,
+      shape: 'ring',
+      rotation: 0,
+      rotSpeed: 0,
+    });
+
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 75 + Math.random() * 220;
+      this.particles.push({
+        x: x + Math.cos(a) * radius * 0.3,
+        y: y + Math.sin(a) * radius * 0.3,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 50,
+        radius: 3 + Math.random() * 4.5,
+        color: i % 3 === 0 ? '#FFFFFF' : color,
+        alpha: 0.95,
+        life: 0.42 + Math.random() * 0.32,
+        maxLife: 0.74,
+        shape: i % 4 === 0 ? 'star' : 'circle',
+        rotation: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 10,
+      });
+    }
+  }
+
+  private spawnConfetti(x: number, y: number, count: number): void {
+    const palette = ['#FF6B35', '#FACC15', '#4ADE80', '#38BDF8', '#EC4899', '#A855F7'];
+    for (let i = 0; i < count; i++) {
+      const a = -Math.PI * 0.85 + Math.random() * Math.PI * 0.7;
+      const spd = 160 + Math.random() * 280;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 80,
+        radius: 4.5 + Math.random() * 3,
+        color: palette[i % palette.length],
+        alpha: 1,
+        life: 0.9 + Math.random() * 0.65,
+        maxLife: 1.55,
+        shape: 'confetti',
+        rotation: Math.random() * Math.PI * 2,
+        rotSpeed: (Math.random() - 0.5) * 14,
+      });
+    }
+  }
+
+  private spawnFloatingText(
+    text: string,
+    x: number,
+    y: number,
+    color: string,
+    strokeColor: string,
+    fontSize: number,
+  ): void {
+    this.floatingTexts.push({
+      text,
+      x: Math.max(70, Math.min(VIRTUAL_W - 70, x)),
+      y,
+      vy: -68,
+      color,
+      strokeColor,
+      fontSize,
+      life: 0.95,
+      maxLife: 0.95,
+    });
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      if (p.shape !== 'ring') {
+        p.vy += (p.shape === 'confetti' ? 380 : 520) * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rotation += p.rotSpeed * dt;
+      }
+    }
+
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.life -= dt;
+      if (ft.life <= 0) {
+        this.floatingTexts.splice(i, 1);
+        continue;
+      }
+      ft.y += ft.vy * dt;
+      ft.vy *= 0.95;
+    }
+  }
+
+  private renderFrame(): void {
+    const save = this.store.getData();
+    const state: GameRenderState = {
+      phase: this.phase,
+      themeId: save.activeTheme,
+      score: this.score,
+      displayScore: this.displayScore,
+      bestScore: save.bestScore,
+      isNewBest: this.isNewBest,
+      coins: save.coins,
+      muted: save.muted,
+      fruits: this.fruits,
+      particles: this.particles,
+      floatingTexts: this.floatingTexts,
+      aimX: this.aimX,
+      canDrop: this.dropCooldown <= 0,
+      currentLevel: this.currentLevel,
+      currentIsRainbow: this.currentIsRainbow,
+      nextLevel: this.nextLevel,
+      comboCount: this.comboCount,
+      comboTimer: this.comboTimer,
+      dangerTimer: this.dangerTimer,
+      reviveSafeTimer: this.reviveSafeTimer,
+      revivesUsed: this.revivesUsed,
+      maxRevives: AD_CONFIG.revive.maxPerRun,
+      maxLevelReached: this.maxLevelReached,
+      runCoinsEarned: this.runCoinsEarned,
+      doubleCoinsClaimed: this.doubleCoinsClaimed,
+      canUndo: this.lastSnapshot !== null,
+      props: this.props,
+      pendingPropModal: this.pendingPropModal,
+      shakeVisualTimer: this.shakeVisualTimer,
+      flashAlpha: this.flashAlpha,
+      flashColor: this.flashColor,
+      elapsed: this.elapsed,
+      toastText: this.toastText,
+      toastTimer: this.toastTimer,
+      unlockedThemes: save.unlockedThemes,
+      themeAdProgress: save.themeAdProgress,
+      platformName: this.adapter.platform,
+    };
+
+    this.renderer.render(this.ctx, this.transform, state);
+  }
+
+  // ==================== 仅供 Web 商业化调试台调用的测试方法 ====================
+
+  public debugFillDanger(): void {
+    // 按错层非同级水果铺满至警戒线以上，保证首次点击即可稳定在 ~0.8s 内弹出「广告复活」弹窗
+    this.phase = 'playing';
+    this.reviveSafeTimer = 0;
+    this.fruits = [];
+
+    const rows: Array<{ y: number; items: Array<{ x: number; level: number }> }> = [
+      {
+        y: JAR_RECT.bottom - 76,
+        items: [
+          { x: 104, level: 8 },
+          { x: 254, level: 7 },
+          { x: 356, level: 4 },
+        ],
+      },
+      {
+        y: JAR_RECT.bottom - 194,
+        items: [
+          { x: 86, level: 6 },
+          { x: 198, level: 5 },
+          { x: 324, level: 6 },
+        ],
+      },
+      {
+        y: JAR_RECT.bottom - 304,
+        items: [
+          { x: 88, level: 5 },
+          { x: 204, level: 7 },
+          { x: 330, level: 4 },
+        ],
+      },
+      {
+        y: DANGER_Y - 18,
+        items: [
+          { x: 100, level: 4 },
+          { x: 206, level: 6 },
+          { x: 318, level: 3 },
+        ],
+      },
+    ];
+
+    for (const row of rows) {
+      for (const item of row.items) {
+        const f = this.physics.createFruit(item.level, item.x, row.y, { hasCollided: true });
+        f.age = 2.5;
+        this.fruits.push(f);
+      }
+    }
+
+    this.addScore(520);
+    this.maxLevelReached = Math.max(this.maxLevelReached, 8);
+    this.dangerTimer = DANGER_LIMIT_SEC - 0.5;
+    this.showToast('🧪 已模拟满屏危机，即将弹出复活广告！');
+  }
+
+  public debugAddCoins(amount: number): void {
+    this.store.addCoins(amount);
+    this.adapter.playSound('coin');
+    this.showToast(`🧪 调试发放 +${amount} 金币`);
+  }
+
+  public debugTriggerGameOver(): void {
+    this.addScore(Math.max(180, 680 - this.score));
+    this.maxLevelReached = Math.max(this.maxLevelReached, 7);
+    this.enterGameOver();
+  }
+}
