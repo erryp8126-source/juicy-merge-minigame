@@ -89,6 +89,8 @@ export interface IPlatformAdapter {
   showRewardedVideoRaw(scene: RewardedAdScene, rewardDesc: string): Promise<RewardedAdResult>;
   showBannerRaw(): void;
   hideBannerRaw(): void;
+  setBannerSafeRect?(rect: { left: number; top: number; width: number; height: number }): void;
+  isBannerOverlayVisible?(): boolean;
   showInterstitialRaw(scene: string): Promise<InterstitialResult>;
   trackEventRaw(event: AnalyticsEvent): void;
   destroy(): void;

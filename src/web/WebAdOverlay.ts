@@ -36,6 +36,7 @@ export class WebAdOverlay implements WebAdOverlayBridge {
   private mockTargetPlatform: 'wechat' | 'douyin' = 'wechat';
   private mockDurationSec: number = AD_CONFIG.webMockVideoSeconds;
   private simulateLoadFail = false;
+  private bannerShown = false;
   private activeRewardedCancel: (() => void) | null = null;
   private activeInterstitialCancel: (() => void) | null = null;
   private activeShareCancel: (() => void) | null = null;
@@ -89,6 +90,7 @@ export class WebAdOverlay implements WebAdOverlayBridge {
     }
     this.cleanupCallbacks.clear();
 
+    this.bannerShown = false;
     this.bannerEl.innerHTML = '';
     this.bannerEl.classList.add('hidden');
     this.modalEl.innerHTML = '';
@@ -143,15 +145,29 @@ export class WebAdOverlay implements WebAdOverlayBridge {
     `;
     const closeBtn = this.bannerEl.querySelector('.banner-close');
     closeBtn?.addEventListener('click', () => {
+      this.bannerShown = false;
       this.bannerEl.classList.add('hidden');
     });
   }
 
+  public isBannerVisible(): boolean {
+    return this.bannerShown;
+  }
+
+  public setBannerRect(rect: { left: number; top: number; width: number; height: number }): void {
+    this.bannerEl.style.setProperty('--banner-left', `${rect.left}px`);
+    this.bannerEl.style.setProperty('--banner-top', `${rect.top}px`);
+    this.bannerEl.style.setProperty('--banner-width', `${rect.width}px`);
+    this.bannerEl.style.setProperty('--banner-height', `${rect.height}px`);
+  }
+
   public setBannerVisible(visible: boolean): void {
     if (!import.meta.env.DEV) {
+      this.bannerShown = false;
       this.bannerEl.classList.add('hidden');
       return;
     }
+    this.bannerShown = visible;
     this.renderBannerContent();
     this.bannerEl.classList.toggle('hidden', !visible);
   }

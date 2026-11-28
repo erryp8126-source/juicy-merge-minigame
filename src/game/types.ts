@@ -8,9 +8,9 @@ export const JAR_RECT = {
   left: 26,
   right: 394,
   top: 158,
-  bottom: 608,
+  bottom: 598,
   width: 368,
-  height: 450,
+  height: 440,
 } as const;
 
 export const DANGER_Y = 216;
@@ -288,4 +288,5 @@ export interface GameRenderState {
   themeAdProgress: Readonly<Record<ThemeId, number>>;
   discoveredByTheme: Readonly<Record<ThemeId, readonly number[]>>;
   platformName: 'wechat' | 'douyin' | 'web';
+  bannerOverlayVisible: boolean;
 }

@@ -67,10 +67,10 @@ body {
 /* ==================== 底部模拟 Banner 广告位（严格对齐安全预留区） ==================== */
 #web-banner-slot {
   position: absolute;
-  left: 4.3%;
-  right: 4.3%;
-  bottom: 0.9%;
-  height: 7.4%;
+  left: var(--banner-left, 4.3%);
+  top: var(--banner-top, 91.7%);
+  width: var(--banner-width, 91.4%);
+  height: var(--banner-height, 7.4%);
   border-radius: 12px;
   background: linear-gradient(90deg, #1e293b 0%, #334155 100%);
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -146,8 +146,8 @@ body {
 #web-ad-modal {
   position: absolute;
   inset: 0;
-  z-index: 40;
-  background: #090d1a;
+  z-index: 60;
+  background: transparent;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -209,6 +209,9 @@ body {
   padding: 6px 12px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
 }
 
 .ad-close-btn:hover {
@@ -395,6 +398,8 @@ body {
   position: absolute;
   inset: 0;
   background: rgba(15, 23, 42, 0.76);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -416,9 +421,18 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   margin-bottom: 14px;
   font-size: 11px;
   color: #94a3b8;
+}
+
+.interstitial-header > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
 }
 
 /* ==================== 商业化 IAA 调试抽屉（仅 Web 开发预览） ==================== */
@@ -567,7 +581,7 @@ body {
 .web-share-modal {
   position: absolute;
   inset: 0;
-  z-index: 42;
+  z-index: 62;
   display: flex;
   flex-direction: column;
   justify-content: center;

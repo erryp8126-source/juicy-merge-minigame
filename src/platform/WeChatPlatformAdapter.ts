@@ -429,6 +429,7 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
           width: targetWidth,
         },
       });
+      if (!this.bannerAd) return;
       this.bannerResizeHandler = (size: { width: number; height: number }) => {
         if (!this.bannerAd) return;
         const latestVp = this.getViewport();

@@ -16,6 +16,7 @@ import { PhysicsEngine } from './PhysicsEngine';
 import { GameRenderer, type ViewportTransform } from './Renderer';
 import { GameStore } from './Store';
 import {
+  BANNER_SAFE_RECT,
   DANGER_LIMIT_SEC,
   DANGER_Y,
   DROPPER_Y,
@@ -222,6 +223,7 @@ export class GameEngine {
       unlockedThemes: save.unlockedThemes,
       themeAdProgress: save.themeAdProgress,
       platformName: this.adapter.platform,
+      bannerOverlayVisible: this.adapter.isBannerOverlayVisible?.() ?? false,
     };
 
     const savedRun = this.store.loadRunSnapshot();
@@ -302,6 +304,12 @@ export class GameEngine {
     }
     this.ctx.setTransform(vp.pixelRatio, 0, 0, vp.pixelRatio, 0, 0);
     this.transform = this.renderer.computeTransform(vp.width, vp.height, insets);
+    this.adapter.setBannerSafeRect?.({
+      left: Math.round((this.transform.offsetX + BANNER_SAFE_RECT.x * this.transform.scale) * 10) / 10,
+      top: Math.round((this.transform.offsetY + BANNER_SAFE_RECT.y * this.transform.scale) * 10) / 10,
+      width: Math.round(BANNER_SAFE_RECT.w * this.transform.scale * 10) / 10,
+      height: Math.round(BANNER_SAFE_RECT.h * this.transform.scale * 10) / 10,
+    });
   }
 
   private clearActionConfirm(): void {
@@ -376,11 +384,6 @@ export class GameEngine {
     this.activeBannerTimer = 0;
     this.activeBannerText = '';
     this.bannerQueue = [];
-    this.undoConfirmPending = false;
-    this.undoConfirmTimer = 0;
-    this.pendingRevive = false;
-    this.clearActionConfirm();
-    this.rainbowActivateTimer = 0;
     this.tutorialStep = this.store.getData().hasCompletedTutorial ? 4 : 0;
     this.tutorialStep2Timer = 0;
     this.props = this.createInitialProps();
@@ -413,9 +416,8 @@ export class GameEngine {
   }
 
   private switchMode(nextMode: GameMode): void {
-    this.adapter.playSound('button');
     this.mode = nextMode;
-    this.renderer.resetLayerCaches();
+    this.renderer.resetLayerCaches(this.store.getData().activeTheme);
     this.startNewRun(true, true);
     this.showToast(`✨ 已切换至【${GAME_MODES[nextMode].label}】`);
   }
@@ -727,7 +729,7 @@ export class GameEngine {
       return;
     }
     if (id === 'hud_restart') {
-      if (this.fruits.length > 0 && this.phase === 'playing') {
+      if (this.fruits.length > 0 && this.score > 0 && this.phase === 'playing') {
         if (this.actionConfirmPending?.kind === 'restart') {
           this.clearActionConfirm();
           this.startNewRun(true);
@@ -779,7 +781,7 @@ export class GameEngine {
     if (id === 'resume_new_game') {
       if (this.pendingResumeSnapshot?.mode && this.pendingResumeSnapshot.mode !== this.mode) {
         this.mode = this.pendingResumeSnapshot.mode;
-        this.renderer.resetLayerCaches();
+        this.renderer.resetLayerCaches(this.store.getData().activeTheme);
       }
       this.startNewRun(true, true);
       this.showToast(`🔄 已开始【${GAME_MODES[this.mode].label}】新对局`);
@@ -843,7 +845,7 @@ export class GameEngine {
         this.clearActionConfirm();
         return;
       }
-      if (this.fruits.length > 0 && this.phase === 'playing') {
+      if (this.fruits.length > 0 && this.score > 0 && this.phase === 'playing') {
         if (
           this.actionConfirmPending?.kind === 'switch_mode' &&
           this.actionConfirmPending.mode === targetMode
@@ -874,19 +876,17 @@ export class GameEngine {
     // 皮肤商店操作
     if (id === 'skin_shop_prev') {
       this.shopPage = Math.max(0, this.shopPage - 1);
-      this.adapter.playSound('button');
       return;
     }
     if (id === 'skin_shop_next') {
       const maxPage = Math.max(0, Math.ceil(THEME_LIST.length / 3) - 1);
       this.shopPage = Math.min(maxPage, this.shopPage + 1);
-      this.adapter.playSound('button');
       return;
     }
     if (id.startsWith('skin_select_')) {
       const tid = id.replace('skin_select_', '') as ThemeId;
       if (this.store.setActiveTheme(tid)) {
-        this.renderer.resetLayerCaches();
+        this.renderer.resetLayerCaches(tid);
         this.adapter.playSound('unlock');
         this.showToast(`✨ 已切换主题：${THEMES[tid].name}`);
       }
@@ -1420,7 +1420,7 @@ export class GameEngine {
     const result = this.store.incrementThemeAdProgress(themeId, theme.unlockAdsRequired);
     this.store.flush();
     if (result.unlocked) {
-      this.renderer.resetLayerCaches();
+      this.renderer.resetLayerCaches(this.store.getData().activeTheme);
       this.adapter.playSound('unlock');
       this.adapter.vibrate('heavy');
       this.spawnConfetti(VIRTUAL_W * 0.5, 340, 32);
@@ -1447,7 +1447,7 @@ export class GameEngine {
     this.lastSnapshot = null;
     this.store.unlockTheme(themeId);
     this.store.flush();
-    this.renderer.resetLayerCaches();
+    this.renderer.resetLayerCaches(this.store.getData().activeTheme);
     this.adapter.playSound('unlock');
     this.adapter.vibrate('heavy');
     this.spawnConfetti(VIRTUAL_W * 0.5, 340, 30);
@@ -1575,7 +1575,7 @@ export class GameEngine {
     });
 
     this.mode = snap.mode ?? 'classic';
-    this.renderer.resetLayerCaches();
+    this.renderer.resetLayerCaches(this.store.getData().activeTheme);
     this.score = snap.score;
     this.displayScore = snap.score;
     const modeBest =
@@ -2233,6 +2233,7 @@ export class GameEngine {
     s.unlockedThemes = save.unlockedThemes;
     s.themeAdProgress = save.themeAdProgress;
     s.platformName = this.adapter.platform;
+    s.bannerOverlayVisible = this.adapter.isBannerOverlayVisible?.() ?? false;
 
     this.renderer.render(this.ctx, this.transform, s);
   }

@@ -451,6 +451,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
           top: vp.height - vp.safeAreaBottom - 60,
         },
       });
+      if (!this.bannerAd) return;
       this.bannerResizeHandler = (size: { width: number; height: number }) => {
         if (!this.bannerAd) return;
         const latestVp = this.getViewport();

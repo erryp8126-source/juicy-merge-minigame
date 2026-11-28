@@ -106,7 +106,7 @@ const DONUT_SPRINKLE_VECTORS: ReadonlyArray<{
 const SPRITE_DPR = 2;
 const SPRITE_PAD_RATIO = 1.35;
 const LAYER_CACHE_DPR = 2;
-const EVO_CACHE_Y = 612;
+const EVO_CACHE_Y = 604;
 const EVO_CACHE_H = 28;
 
 export interface ViewportTransform {
@@ -134,6 +134,7 @@ export class GameRenderer {
   private readonly createOffscreenCanvas?: OffscreenCanvasFactory;
 
   private readonly spriteCache = new Map<string, SpriteCacheEntry>();
+  private cachedSpriteTheme: ThemeId | null = null;
   private bgGradTheme: ThemeId | null = null;
   private bgGradHeight = -1;
   private bgGradValue: CanvasGradient | null = null;
@@ -159,7 +160,7 @@ export class GameRenderer {
     return this.buttons;
   }
 
-  public resetLayerCaches(): void {
+  public resetLayerCaches(activeThemeId?: ThemeId): void {
     this.bgGradTheme = null;
     this.bgGradHeight = -1;
     this.bgGradValue = null;
@@ -168,6 +169,21 @@ export class GameRenderer {
     this.evoTheme = null;
     this.evoMaxLevel = -1;
     this.evoCanvas = null;
+    if (activeThemeId) {
+      this.pruneSpriteCache(activeThemeId);
+    }
+  }
+
+  public pruneSpriteCache(activeThemeId: ThemeId): void {
+    const keepPrefix = `${activeThemeId}_`;
+    for (const [key, entry] of this.spriteCache.entries()) {
+      if (!key.startsWith(keepPrefix)) {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+        this.spriteCache.delete(key);
+      }
+    }
+    this.cachedSpriteTheme = activeThemeId;
   }
 
   public computeTransform(
@@ -191,6 +207,9 @@ export class GameRenderer {
   ): void {
     this.buttons.length = 0;
     const theme = THEMES[state.themeId];
+    if (this.cachedSpriteTheme !== state.themeId) {
+      this.pruneSpriteCache(state.themeId);
+    }
 
     // 1. 全屏主题底色（按 themeId + height 缓存渐变对象）
     if (
@@ -254,8 +273,8 @@ export class GameRenderer {
       this.drawTutorialHint(ctx, theme, state);
     }
 
-    // 10. 底部 Banner 广告安全预留区
-    this.drawBannerSafeArea(ctx, theme, state.platformName);
+    // 10. 底部 Banner 广告安全预留区（Web 模拟层已覆盖或真机/生产环境下不绘制 Canvas 占位文案）
+    this.drawBannerSafeArea(ctx, theme, state.platformName, state.bannerOverlayVisible);
 
     // 11. 锤子模式 / 重开切模式二次确认 / 撤回确认浮条
     if (state.phase === 'hammer_target') {
@@ -427,7 +446,7 @@ export class GameRenderer {
       46,
       14,
       theme.hudCardBg,
-      theme.isDark ? '#434C8A' : 'rgba(230, 159, 82, 0.35)',
+      theme.isDark ? '#6B77C7' : 'rgba(230, 159, 82, 0.35)',
     );
     ctx.fillStyle = theme.hudSubText;
     ctx.font = `600 10.5px ${FONT_FAMILY}`;
@@ -453,7 +472,7 @@ export class GameRenderer {
       36,
       18,
       theme.hudCardBg,
-      theme.isDark ? '#545DA6' : 'rgba(245, 158, 11, 0.4)',
+      theme.isDark ? '#7C89DB' : 'rgba(245, 158, 11, 0.4)',
     );
     ctx.fillStyle = '#F59E0B';
     ctx.beginPath();
@@ -487,7 +506,7 @@ export class GameRenderer {
       36,
       11,
       theme.hudCardBg,
-      theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.35)',
+      theme.isDark ? '#6B77C7' : 'rgba(230,159,82,0.35)',
     );
     ctx.fillStyle = theme.hudText;
     ctx.font = `15.5px ${FONT_FAMILY}`;
@@ -507,7 +526,7 @@ export class GameRenderer {
       36,
       11,
       theme.hudCardBg,
-      theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.35)',
+      theme.isDark ? '#6B77C7' : 'rgba(230,159,82,0.35)',
     );
     ctx.fillStyle = theme.hudText;
     ctx.font = `15.5px ${FONT_FAMILY}`;
@@ -554,7 +573,7 @@ export class GameRenderer {
           ph,
           12,
           theme.hudCardBg,
-          theme.isDark ? '#434C8A' : 'rgba(230, 159, 82, 0.3)',
+          theme.isDark ? '#6B77C7' : 'rgba(230, 159, 82, 0.3)',
         );
         ctx.fillStyle = theme.hudSubText;
         ctx.font = `700 11px ${FONT_FAMILY}`;
@@ -584,7 +603,7 @@ export class GameRenderer {
       28,
       14,
       theme.hudCardBg,
-      theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.32)',
+      theme.isDark ? '#6B77C7' : 'rgba(230,159,82,0.32)',
     );
     ctx.fillStyle = theme.hudSubText;
     ctx.font = `700 10.5px ${FONT_FAMILY}`;
@@ -647,7 +666,7 @@ export class GameRenderer {
             94,
             28,
             14,
-            theme.isDark ? '#312E81' : '#FFFBEB',
+            theme.isDark ? 'rgba(46, 59, 128, 0.96)' : '#FFFBEB',
             theme.accentPrimary,
           );
           ctx.fillStyle = theme.hudText;
@@ -658,7 +677,7 @@ export class GameRenderer {
         }
       }
 
-      const rightX = state.mode === 'blitz' ? 240 : 240;
+      const rightX = 240;
       const rightW = 154;
       const rightCenterX = rightX + rightW * 0.5;
 
@@ -698,7 +717,7 @@ export class GameRenderer {
           28,
           14,
           theme.hudCardBg,
-          theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.28)',
+          theme.isDark ? '#6B77C7' : 'rgba(230,159,82,0.28)',
         );
         ctx.fillStyle = theme.hudSubText;
         ctx.font = `600 10.5px ${FONT_FAMILY}`;
@@ -868,7 +887,7 @@ export class GameRenderer {
     ctx.fill();
 
     // 内部微高光玻璃反光带
-    ctx.fillStyle = theme.isDark ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.42)';
+    ctx.fillStyle = theme.isDark ? 'rgba(199, 210, 254, 0.14)' : 'rgba(255,255,255,0.42)';
     this.drawRoundRect(ctx, left + 10, top + 14, 10, JAR_RECT.height - 46, 5);
     ctx.fill();
   }
@@ -941,7 +960,7 @@ export class GameRenderer {
     ctx.strokeStyle = state.currentIsRainbow
       ? 'rgba(168, 85, 247, 0.55)'
       : theme.isDark
-        ? 'rgba(165, 180, 252, 0.42)'
+        ? 'rgba(199, 210, 254, 0.48)'
         : 'rgba(180, 110, 48, 0.38)';
     ctx.lineWidth = 2;
     ctx.setLineDash(DASH_AIM);
@@ -1023,7 +1042,7 @@ export class GameRenderer {
       isWarning || isTutorialHighlight
         ? '#EF4444'
         : theme.isDark
-          ? 'rgba(165, 180, 252, 0.35)'
+          ? 'rgba(199, 210, 254, 0.45)'
           : 'rgba(220, 96, 64, 0.32)';
     ctx.lineWidth = isWarning || isTutorialHighlight ? 3 : 2;
     ctx.globalAlpha = pulse;
@@ -1039,7 +1058,7 @@ export class GameRenderer {
       ctx.fillStyle = isTutorialHighlight
         ? '#DC2626'
         : theme.isDark
-          ? 'rgba(165, 180, 252, 0.55)'
+          ? 'rgba(199, 210, 254, 0.72)'
           : 'rgba(180, 100, 50, 0.52)';
       ctx.font = `${isTutorialHighlight ? 800 : 600} 10px ${FONT_FAMILY}`;
       ctx.textAlign = 'right';
@@ -1497,11 +1516,12 @@ export class GameRenderer {
     isDanger: boolean,
     showFace: boolean,
     _elapsed: number,
+    useSpriteCache = true,
   ): void {
     ctx.save();
     ctx.translate(x, y);
 
-    const sprite = this.getItemSprite(themeId, def);
+    const sprite = useSpriteCache ? this.getItemSprite(themeId, def) : null;
     if (sprite) {
       const halfDest = (sprite.logicalSize * 0.5 * r) / sprite.baseRadius;
       if (angle !== 0) {
@@ -2218,7 +2238,7 @@ export class GameRenderer {
       const targetProp = state.tutorialHighlightProp ?? 'rainbow';
       const label = AD_CONFIG.props[targetProp].label;
       msg = `4/4 点下方【${label}】免费试用`;
-      by = 582;
+      by = 548;
       const idx = PROP_ORDER.indexOf(targetProp);
       if (idx >= 0) {
         const w = (JAR_RECT.width - 24) / 4;
@@ -2315,7 +2335,7 @@ export class GameRenderer {
         const octx = off.getContext('2d');
         if (octx) {
           octx.setTransform(LAYER_CACHE_DPR, 0, 0, LAYER_CACHE_DPR, 0, 0);
-          this.paintEvolutionChain(octx, theme, maxLevelReached, 626 - EVO_CACHE_Y);
+          this.paintEvolutionChain(octx, theme, maxLevelReached, 618 - EVO_CACHE_Y);
           this.evoCanvas = off;
           this.evoTheme = theme.id;
           this.evoMaxLevel = maxLevelReached;
@@ -2323,7 +2343,7 @@ export class GameRenderer {
       }
     }
 
-    const baseY = 626;
+    const baseY = 618;
     if (this.evoCanvas && this.evoTheme === theme.id && this.evoMaxLevel === maxLevelReached) {
       ctx.drawImage(this.evoCanvas, 0, EVO_CACHE_Y, VIRTUAL_W, EVO_CACHE_H);
     } else {
@@ -2409,8 +2429,8 @@ export class GameRenderer {
   }
 
   private drawPropBar(ctx: CanvasRenderingContext2D, theme: ThemeDef, state: GameRenderState): void {
-    const y = 642;
-    const h = 66;
+    const y = 644;
+    const h = 64;
     const gap = 8;
     const w = (JAR_RECT.width - gap * 3) / 4; // 86px
     const isInteractive = state.phase === 'playing';
@@ -2439,10 +2459,10 @@ export class GameRenderer {
           ? '#D97706'
           : isUnavailable
             ? theme.isDark
-              ? 'rgba(15, 23, 42, 0.55)'
+              ? 'rgba(18, 25, 60, 0.65)'
               : 'rgba(148, 163, 184, 0.36)'
             : theme.isDark
-              ? 'rgba(10, 14, 40, 0.7)'
+              ? 'rgba(16, 22, 56, 0.72)'
               : 'rgba(180, 110, 48, 0.28)';
       ctx.fill();
 
@@ -2454,7 +2474,7 @@ export class GameRenderer {
           ? '#FEF3C7'
           : isUnavailable
             ? theme.isDark
-              ? '#1E293B'
+              ? '#253063'
               : '#E5E7EB'
             : theme.hudCardBg;
       ctx.fill();
@@ -2465,10 +2485,10 @@ export class GameRenderer {
           ? '#F59E0B'
           : isUnavailable
             ? theme.isDark
-              ? '#334155'
+              ? '#4E5C9E'
               : '#CBD5E1'
             : theme.isDark
-              ? '#4E5AA6'
+              ? '#7382D6'
               : 'rgba(230, 159, 82, 0.5)';
       ctx.stroke();
 
@@ -2476,20 +2496,20 @@ export class GameRenderer {
       ctx.font = `20px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(rule.icon, x + w * 0.5, y + 23);
+      ctx.fillText(rule.icon, x + w * 0.5, y + 22);
 
       ctx.fillStyle = isUndoConfirm
         ? '#B45309'
         : isUnavailable
           ? theme.isDark
-            ? '#94A3B8'
+            ? '#B4C2E8'
             : '#64748B'
           : theme.hudText;
       ctx.font = `700 11px ${FONT_FAMILY}`;
       ctx.fillText(
         isRainbowEquipped ? '已装填' : isUndoConfirm ? '再点确认' : rule.label,
         x + w * 0.5,
-        y + 48,
+        y + 47,
       );
 
       // 右上角消耗角标区分：免费次数(绿) / 看视频(蓝) / 金币价格(黄)
@@ -2520,12 +2540,12 @@ export class GameRenderer {
         badgeBg = '#F59E0B';
       }
 
-      this.drawRoundRect(ctx, x + w - 44, y - 6, 46, 18, 9);
+      this.drawRoundRect(ctx, x + w - 46, y - 6, 46, 18, 9);
       ctx.fillStyle = badgeBg;
       ctx.fill();
       ctx.fillStyle = '#FFFFFF';
       ctx.font = `800 10px ${FONT_FAMILY}`;
-      ctx.fillText(badgeText, x + w - 21, y + 3.5);
+      ctx.fillText(badgeText, x + w - 23, y + 3.5);
 
       ctx.globalAlpha = 1;
 
@@ -2550,9 +2570,10 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     theme: ThemeDef,
     platformName: 'wechat' | 'douyin' | 'web',
+    bannerOverlayVisible: boolean,
   ): void {
-    // 仅在 Web 本地开发预览态显示安全区示意；微信/抖音及 H5 生产态保持干净留白，避免占位文案影响提审
-    if (!(platformName === 'web' && import.meta.env.DEV)) {
+    // 仅在 Web 本地开发预览态且未叠加模拟 Banner DOM 时显示安全区示意；微信/抖音及 H5 生产态保持干净留白
+    if (!(platformName === 'web' && import.meta.env.DEV) || bannerOverlayVisible) {
       return;
     }
 
@@ -2634,7 +2655,7 @@ export class GameRenderer {
     ctx.fillStyle = '#0F172A';
     ctx.font = `800 13.5px ${FONT_FAMILY}`;
     ctx.fillText(
-      `保存于 ${savedAgo} · ${state.resumeSnapshotScore} 分 · ${state.resumeSnapshotFruitCount} 颗水果`,
+      `${state.resumeSnapshotScore} 分 · ${state.resumeSnapshotFruitCount} 颗水果`,
       VIRTUAL_W * 0.5,
       my + 164,
     );
@@ -3031,7 +3052,7 @@ export class GameRenderer {
     const my = 84;
     const mw = VIRTUAL_W - 44;
     const mh = 576;
-    this.drawModalShell(ctx, mx, my, mw, mh, '#FFFDF9', '#A855F7');
+    this.drawModalShell(ctx, mx, my, mw, mh, '#FFFDF9', '#E2E8F0');
 
     this.drawCloseButton(ctx, mx + mw - 40, my + 14);
     this.registerButton('modal_close', mx + mw - 44, my + 10, 36, 36);
@@ -3131,21 +3152,37 @@ export class GameRenderer {
         ctx.fill();
       }
 
+      const trayX = cardX + cardW - 150;
+      const trayY = cardY + 16;
+      const trayW = 138;
+      const trayH = 44;
+      this.drawCard(
+        ctx,
+        trayX,
+        trayY,
+        trayW,
+        trayH,
+        12,
+        t.isDark ? '#1E2552' : '#FFF7ED',
+        t.isDark ? 'rgba(139, 155, 255, 0.38)' : '#FED7AA',
+      );
+
       for (let sIdx = 0; sIdx < SKIN_SHOP_SAMPLE_LEVELS.length; sIdx++) {
         const item = t.items[SKIN_SHOP_SAMPLE_LEVELS[sIdx]];
         this.drawItemGraphic(
           ctx,
           t.id,
           item,
-          cardX + cardW - 122 + sIdx * 33,
-          cardY + 36,
-          13,
+          trayX + 20 + sIdx * 32.5,
+          trayY + trayH * 0.5,
+          12.5,
           0,
           false,
-          true,
+          false,
           false,
           false,
           state.elapsed,
+          false,
         );
       }
 
@@ -3211,7 +3248,7 @@ export class GameRenderer {
       footerY,
       104,
       34,
-      prevDisabled ? '#E2E8F0' : '#A855F7',
+      prevDisabled ? '#E2E8F0' : '#5A3114',
       prevDisabled ? '#94A3B8' : '#FFFFFF',
       '◀ 上一页',
       12.5,
@@ -3230,7 +3267,7 @@ export class GameRenderer {
       footerY,
       104,
       34,
-      nextDisabled ? '#E2E8F0' : '#A855F7',
+      nextDisabled ? '#E2E8F0' : '#5A3114',
       nextDisabled ? '#94A3B8' : '#FFFFFF',
       '下一页 ▶',
       12.5,

@@ -16,6 +16,8 @@ export interface WebAdOverlayBridge {
   showRewardedVideo(scene: RewardedAdScene, rewardDesc: string): Promise<RewardedAdResult>;
   showInterstitial(scene: string): Promise<InterstitialResult>;
   setBannerVisible(visible: boolean): void;
+  setBannerRect?(rect: { left: number; top: number; width: number; height: number }): void;
+  isBannerVisible?(): boolean;
   showShareFallback(shareText: string): Promise<boolean>;
   destroy?(): void;
 }
@@ -273,6 +275,19 @@ export class WebPlatformAdapter implements IPlatformAdapter {
 
   public hideBannerRaw(): void {
     this.adBridge.setBannerVisible(false);
+  }
+
+  public setBannerSafeRect(rect: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }): void {
+    this.adBridge.setBannerRect?.(rect);
+  }
+
+  public isBannerOverlayVisible(): boolean {
+    return this.adBridge.isBannerVisible?.() ?? false;
   }
 
   public showInterstitialRaw(scene: string): Promise<InterstitialResult> {
