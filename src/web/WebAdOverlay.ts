@@ -13,6 +13,15 @@ export const SCENE_TITLES: Record<RewardedAdScene, string> = {
   unlock_skin: '解锁限定主题皮肤',
 };
 
+export function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * Web 预览环境下的模拟商业化广告 UI 与分享兜底弹窗
  * - 完整仿真微信/抖音激励视频倒计时、提前退出挽留确认、发奖校验、开发态 Banner 与插屏广告
@@ -20,11 +29,17 @@ export const SCENE_TITLES: Record<RewardedAdScene, string> = {
  */
 export class WebAdOverlay implements WebAdOverlayBridge {
   private readonly modalEl: HTMLElement;
+  private readonly shareModalEl: HTMLElement;
+  private readonly ownsShareModalEl: boolean;
   private readonly bannerEl: HTMLElement;
 
   private mockTargetPlatform: 'wechat' | 'douyin' = 'wechat';
   private mockDurationSec: number = AD_CONFIG.webMockVideoSeconds;
   private simulateLoadFail = false;
+  private activeRewardedCancel: (() => void) | null = null;
+  private activeInterstitialCancel: (() => void) | null = null;
+  private activeShareCancel: (() => void) | null = null;
+  private readonly cleanupCallbacks = new Set<() => void>();
 
   constructor() {
     const modalEl = document.getElementById('web-ad-modal');
@@ -35,9 +50,53 @@ export class WebAdOverlay implements WebAdOverlayBridge {
     }
 
     this.modalEl = modalEl;
+    const existingShareEl = document.getElementById('web-share-modal');
+    if (existingShareEl) {
+      this.shareModalEl = existingShareEl;
+      this.ownsShareModalEl = false;
+    } else {
+      const shareEl = document.createElement('div');
+      shareEl.id = 'web-share-modal';
+      shareEl.className = 'web-share-modal hidden';
+      (modalEl.parentElement ?? document.body).appendChild(shareEl);
+      this.shareModalEl = shareEl;
+      this.ownsShareModalEl = true;
+    }
     this.bannerEl = bannerEl;
     if (import.meta.env.DEV) {
       this.renderBannerContent();
+    }
+  }
+
+  public registerCleanup(fn: () => void): void {
+    this.cleanupCallbacks.add(fn);
+  }
+
+  public destroy(): void {
+    this.activeRewardedCancel?.();
+    this.activeRewardedCancel = null;
+    this.activeInterstitialCancel?.();
+    this.activeInterstitialCancel = null;
+    this.activeShareCancel?.();
+    this.activeShareCancel = null;
+
+    for (const cleanup of this.cleanupCallbacks) {
+      try {
+        cleanup();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    this.cleanupCallbacks.clear();
+
+    this.bannerEl.innerHTML = '';
+    this.bannerEl.classList.add('hidden');
+    this.modalEl.innerHTML = '';
+    this.modalEl.classList.add('hidden');
+    this.shareModalEl.innerHTML = '';
+    this.shareModalEl.classList.add('hidden');
+    if (this.ownsShareModalEl) {
+      this.shareModalEl.remove();
     }
   }
 
@@ -70,7 +129,9 @@ export class WebAdOverlay implements WebAdOverlayBridge {
 
   private renderBannerContent(): void {
     if (!import.meta.env.DEV) return;
-    const platformLabel = this.mockTargetPlatform === 'wechat' ? '微信流量主' : '抖音流量主';
+    const platformLabel = escapeHtml(
+      this.mockTargetPlatform === 'wechat' ? '微信流量主' : '抖音流量主',
+    );
     this.bannerEl.innerHTML = `
       <span class="banner-badge">广告</span>
       <div class="banner-copy">
@@ -108,6 +169,9 @@ export class WebAdOverlay implements WebAdOverlayBridge {
       });
     }
 
+    this.activeRewardedCancel?.();
+    this.activeInterstitialCancel?.();
+
     return new Promise((resolve) => {
       const totalSec = this.mockDurationSec;
       let remain = totalSec;
@@ -115,19 +179,35 @@ export class WebAdOverlay implements WebAdOverlayBridge {
       let resolved = false;
       let timerId = 0;
 
-      const platformText =
+      const platformText = escapeHtml(
         this.mockTargetPlatform === 'wechat'
           ? '微信小游戏 · wx.createRewardedVideoAd 模拟'
-          : '抖音小游戏 · tt.createRewardedVideoAd 模拟';
+          : '抖音小游戏 · tt.createRewardedVideoAd 模拟',
+      );
+      const safeSceneTitle = escapeHtml(SCENE_TITLES[scene] || scene);
+      const safeRewardDesc = escapeHtml(rewardDesc);
 
       const cleanupAndResolve = (res: RewardedAdResult) => {
         if (resolved) return;
         resolved = true;
         window.clearInterval(timerId);
+        if (this.activeRewardedCancel === cancel) {
+          this.activeRewardedCancel = null;
+        }
         this.modalEl.innerHTML = '';
         this.modalEl.classList.add('hidden');
         resolve(res);
       };
+
+      const cancel = () => {
+        cleanupAndResolve({
+          rewarded: false,
+          reason: 'abandoned',
+          scene,
+          message: '未完整观看视频，无法领取奖励',
+        });
+      };
+      this.activeRewardedCancel = cancel;
 
       this.modalEl.classList.remove('hidden');
       this.modalEl.innerHTML = `
@@ -140,8 +220,8 @@ export class WebAdOverlay implements WebAdOverlayBridge {
             <span class="ad-platform-tag">${platformText}</span>
             <div class="ad-hero-icon">🍉</div>
             <h3>激励视频广告预览</h3>
-            <p>触发场景：<strong>${SCENE_TITLES[scene]}</strong><br/>完整观看倒计时结束后自动校验发奖。</p>
-            <div class="ad-reward-chip">🎁 完播奖励：${rewardDesc}</div>
+            <p>触发场景：<strong>${safeSceneTitle}</strong><br/>完整观看倒计时结束后自动校验发奖。</p>
+            <div class="ad-reward-chip">🎁 完播奖励：${safeRewardDesc}</div>
             <div class="ad-progress-track">
               <div class="ad-progress-fill" id="mock-ad-progress"></div>
             </div>
@@ -160,7 +240,7 @@ export class WebAdOverlay implements WebAdOverlayBridge {
         <div class="ad-confirm-overlay hidden" id="mock-ad-confirm">
           <div class="ad-confirm-box">
             <h4>确定放弃奖励吗？</h4>
-            <p>再看 <strong id="mock-confirm-sec">${remain}</strong> 秒即可获得「${rewardDesc}」，现在关闭将无法领取奖励！</p>
+            <p>再看 <strong id="mock-confirm-sec">${remain}</strong> 秒即可获得「${safeRewardDesc}」，现在关闭将无法领取奖励！</p>
             <div class="ad-confirm-actions">
               <button type="button" class="btn-abandon" id="mock-btn-abandon">坚持退出</button>
               <button type="button" class="btn-continue" id="mock-btn-continue">继续观看</button>
@@ -236,11 +316,16 @@ export class WebAdOverlay implements WebAdOverlayBridge {
       return Promise.resolve({ shown: false, reason: 'load_failed' });
     }
 
+    this.activeInterstitialCancel?.();
+    this.activeRewardedCancel?.();
+
     return new Promise((resolve) => {
-      const platformLabel =
+      let resolved = false;
+      const platformLabel = escapeHtml(
         this.mockTargetPlatform === 'wechat'
           ? '微信插屏广告（wx.createInterstitialAd）'
-          : '抖音插屏广告（tt.createInterstitialAd）';
+          : '抖音插屏广告（tt.createInterstitialAd）',
+      );
 
       this.modalEl.classList.remove('hidden');
       this.modalEl.innerHTML = `
@@ -262,24 +347,35 @@ export class WebAdOverlay implements WebAdOverlayBridge {
         </div>
       `;
 
-      const close = () => {
+      const closeWith = (res: InterstitialResult) => {
+        if (resolved) return;
+        resolved = true;
+        if (this.activeInterstitialCancel === cancel) {
+          this.activeInterstitialCancel = null;
+        }
         this.modalEl.innerHTML = '';
         this.modalEl.classList.add('hidden');
-        resolve({ shown: true, reason: 'shown' });
+        resolve(res);
       };
 
-      this.modalEl.querySelector('#interstitial-close')?.addEventListener('click', close);
-      this.modalEl.querySelector('#interstitial-ok')?.addEventListener('click', close);
+      const cancel = () => closeWith({ shown: false, reason: 'load_failed' });
+      this.activeInterstitialCancel = cancel;
+
+      const onUserClose = () => closeWith({ shown: true, reason: 'shown' });
+      this.modalEl.querySelector('#interstitial-close')?.addEventListener('click', onUserClose);
+      this.modalEl.querySelector('#interstitial-ok')?.addEventListener('click', onUserClose);
     });
   }
 
   public showShareFallback(shareText: string): Promise<boolean> {
+    this.activeShareCancel?.();
+
     return new Promise((resolve) => {
       let copied = false;
       let resolved = false;
 
-      this.modalEl.classList.remove('hidden');
-      this.modalEl.innerHTML = `
+      this.shareModalEl.classList.remove('hidden');
+      this.shareModalEl.innerHTML = `
         <div class="interstitial-wrap">
           <div class="interstitial-card share-fallback-card">
             <div class="interstitial-header">
@@ -297,11 +393,13 @@ export class WebAdOverlay implements WebAdOverlayBridge {
         </div>
       `;
 
-      const textarea = this.modalEl.querySelector('#share-fallback-text') as HTMLTextAreaElement;
-      const statusEl = this.modalEl.querySelector('#share-fallback-status') as HTMLElement;
-      const copyBtn = this.modalEl.querySelector('#share-fallback-copy') as HTMLButtonElement;
-      const closeBtn = this.modalEl.querySelector('#share-fallback-close') as HTMLButtonElement;
-      const closeTopBtn = this.modalEl.querySelector('#share-fallback-close-top') as HTMLButtonElement;
+      const textarea = this.shareModalEl.querySelector('#share-fallback-text') as HTMLTextAreaElement;
+      const statusEl = this.shareModalEl.querySelector('#share-fallback-status') as HTMLElement;
+      const copyBtn = this.shareModalEl.querySelector('#share-fallback-copy') as HTMLButtonElement;
+      const closeBtn = this.shareModalEl.querySelector('#share-fallback-close') as HTMLButtonElement;
+      const closeTopBtn = this.shareModalEl.querySelector(
+        '#share-fallback-close-top',
+      ) as HTMLButtonElement;
 
       let selectTimerId: number | null = null;
       textarea.value = shareText;
@@ -318,10 +416,14 @@ export class WebAdOverlay implements WebAdOverlayBridge {
           window.clearTimeout(selectTimerId);
           selectTimerId = null;
         }
-        this.modalEl.innerHTML = '';
-        this.modalEl.classList.add('hidden');
+        if (this.activeShareCancel === finish) {
+          this.activeShareCancel = null;
+        }
+        this.shareModalEl.innerHTML = '';
+        this.shareModalEl.classList.add('hidden');
         resolve(copied);
       };
+      this.activeShareCancel = finish;
 
       textarea.addEventListener('click', selectAllText);
       textarea.addEventListener('focus', selectAllText);

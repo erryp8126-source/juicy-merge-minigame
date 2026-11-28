@@ -564,6 +564,18 @@ body {
   border-radius: 6px;
 }
 
+.web-share-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 42;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  color: #ffffff;
+  overflow: hidden;
+  animation: fadeIn 0.2s ease-out;
+}
+
 .share-fallback-card {
   color: #f8fafc;
   text-align: left;
@@ -590,6 +602,8 @@ body {
   outline: none;
   margin-bottom: 8px;
   font-family: inherit;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .share-fallback-status {

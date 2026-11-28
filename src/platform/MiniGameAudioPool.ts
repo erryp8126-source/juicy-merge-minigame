@@ -47,6 +47,8 @@ interface PoolSlot {
   ctx: MiniGameAudioContext;
   currentKey: string;
   currentSrc: string;
+  playGen: number;
+  armedGen: number;
   onError: () => void;
 }
 
@@ -274,8 +276,26 @@ export class MiniGameAudioPool {
     if (!slot) return;
 
     try {
-      slot.currentKey = cacheKey;
+      // 先解除上一轮 error 标记与回调，防止 stop()/切源触发延迟 onError 误杀新音效
+      slot.armedGen = 0;
+      slot.ctx.offError?.(slot.onError);
       slot.ctx.stop?.();
+
+      const expectedGen = ++slot.playGen;
+      slot.currentKey = cacheKey;
+      slot.armedGen = expectedGen;
+
+      if (typeof slot.ctx.offError === 'function') {
+        const handleError = () => {
+          if (this.destroyed || slot.playGen !== expectedGen || slot.armedGen !== expectedGen) {
+            return;
+          }
+          this.brokenKeys.add(cacheKey);
+        };
+        slot.onError = handleError;
+        slot.ctx.onError?.(handleError);
+      }
+
       if (slot.currentSrc !== src) {
         slot.ctx.src = src;
         slot.currentSrc = src;
@@ -293,6 +313,8 @@ export class MiniGameAudioPool {
     this.destroyed = true;
     for (const slot of this.pool) {
       try {
+        slot.playGen += 1;
+        slot.armedGen = 0;
         slot.ctx.stop?.();
         slot.ctx.offError?.(slot.onError);
         slot.ctx.destroy?.();
@@ -315,13 +337,20 @@ export class MiniGameAudioPool {
             ctx,
             currentKey: '',
             currentSrc: '',
+            playGen: 0,
+            armedGen: 0,
             onError: () => {
+              if (this.destroyed || slot.armedGen === 0 || slot.playGen !== slot.armedGen) {
+                return;
+              }
               if (slot.currentKey) {
                 this.brokenKeys.add(slot.currentKey);
               }
             },
           };
-          ctx.onError?.(slot.onError);
+          if (typeof ctx.offError !== 'function') {
+            ctx.onError?.(slot.onError);
+          }
           this.pool.push(slot);
           return slot;
         }
@@ -359,13 +388,27 @@ export class MiniGameAudioPool {
       }
     }
 
-    // 2. 写入极简短 WAV 至小游戏用户数据目录，保证零资源依赖也有真实音效
+    // 2. 写入极简短 WAV 至小游戏用户数据目录，先检查磁盘是否已有缓存避免冷启动重复写盘
     const userDir = this.host.env?.USER_DATA_PATH;
-    if (!userDir || typeof fs.writeFileSync !== 'function') {
+    if (!userDir) {
       return null;
     }
 
     const targetPath = `${userDir}/jm_sfx_${cacheKey}.wav`;
+    if (typeof fs.accessSync === 'function') {
+      try {
+        fs.accessSync(targetPath);
+        this.srcCache.set(cacheKey, targetPath);
+        return targetPath;
+      } catch {
+        // 缓存尚未生成，继续合成写入
+      }
+    }
+
+    if (typeof fs.writeFileSync !== 'function') {
+      return null;
+    }
+
     try {
       const wavData = buildWavBuffer(getSegmentsForSound(name, pitchStep));
       fs.writeFileSync(targetPath, wavData);

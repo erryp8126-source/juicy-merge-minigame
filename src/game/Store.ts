@@ -1,13 +1,15 @@
 import { AD_CONFIG, type PropType } from '../config/adConfig';
 import { DISCOVERY_REWARD_COINS, THEME_IDS, type ThemeId } from '../config/themes';
 import type { IPlatformAdapter } from '../platform/types';
-import type {
-  GameMode,
-  PersistedFruitData,
-  PersistedReviveReason,
-  PersistedRunSnapshot,
-  RunPropState,
-  SaveData,
+import {
+  VIRTUAL_H,
+  VIRTUAL_W,
+  type GameMode,
+  type PersistedFruitData,
+  type PersistedReviveReason,
+  type PersistedRunSnapshot,
+  type RunPropState,
+  type SaveData,
 } from './types';
 
 const STORAGE_KEY = 'juicy_merge_save_v1';
@@ -101,8 +103,11 @@ export class GameStore {
       if (!raw) return this.cloneDefault();
 
       const parsed = JSON.parse(raw) as Partial<SaveData>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return this.cloneDefault();
+      }
       const unlocked: ThemeId[] = Array.isArray(parsed.unlockedThemes)
-        ? parsed.unlockedThemes.filter(isValidThemeId)
+        ? Array.from(new Set(parsed.unlockedThemes.filter(isValidThemeId)))
         : ['fruit'];
       if (!unlocked.includes('fruit')) unlocked.unshift('fruit');
 
@@ -134,10 +139,8 @@ export class GameStore {
         discoveredByTheme[tid] = sanitizeDiscoveredLevels(rawDiscovered?.[tid]);
       }
 
+      // 旧版本无 discoveredByTheme 时保持空集，让老玩家自然解锁并领取图鉴首次奖励金币，避免误归属到新切换的主题
       const totalWatermelons = sanitizeNonNegInt(parsed.totalWatermelons, 0);
-      if (!parsed.discoveredByTheme && totalWatermelons > 0) {
-        discoveredByTheme[activeTheme] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-      }
 
       const legacyBest = sanitizeNonNegInt(parsed.bestScore, 0);
       const rawBestByMode = parsed.bestScoreByMode as Record<string, unknown> | undefined;
@@ -504,19 +507,28 @@ export class GameStore {
           radius <= 2 ||
           radius >= 220 ||
           x < 0 ||
-          x > 420 ||
-          y < 0 ||
-          y > 780
+          x > VIRTUAL_W ||
+          y < -220 ||
+          y > VIRTUAL_H
         ) {
           this.clearRunSnapshot();
           return null;
         }
 
-        cleanFruits.push({ level, isRainbow, x, y, radius, angle });
+        cleanFruits.push({
+          level,
+          isRainbow,
+          x: Math.max(0, Math.min(VIRTUAL_W, x)),
+          y: Math.max(0, Math.min(VIRTUAL_H, y)),
+          radius,
+          angle,
+        });
       }
 
       const currentIsRainbow = Boolean(parsed.currentIsRainbow);
-      const currentLevel = Number(parsed.currentLevel);
+      const rawCurrentLevel = Number(parsed.currentLevel);
+      const currentLevel =
+        currentIsRainbow && rawCurrentLevel === -1 ? 0 : rawCurrentLevel;
       const nextLevel = Number(parsed.nextLevel);
       const maxLevelReached = Number(parsed.maxLevelReached);
 

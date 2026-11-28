@@ -19,6 +19,9 @@ function isPlaceholderId(adUnitId: string): boolean {
   return !adUnitId || adUnitId.includes('replace-me');
 }
 
+const REWARDED_AD_LOAD_TIMEOUT_MS = 18_000;
+const INTERSTITIAL_LOAD_TIMEOUT_MS = 10_000;
+
 /**
  * 抖音小游戏适配层（tt API）
  * 完整封装：Canvas、离屏画布、触摸、存储、震动、音效池、激励视频单例与发奖校验、Banner 安全区定位、插屏广告
@@ -32,7 +35,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   private rewardedAd: any = null;
   private rewardedCloseHandler: ((res: { isEnded?: boolean }) => void) | null = null;
   private rewardedErrorHandler: ((err: any) => void) | null = null;
-  private pendingRewardResolve: ((res: RewardedAdResult) => void) | null = null;
+  private pendingRewardFinish: ((res: RewardedAdResult) => void) | null = null;
   private activeRewardScene: RewardedAdScene | null = null;
   private isRetryingRewarded = false;
   private lastRewardErrorCode: string | number | null = null;
@@ -45,7 +48,10 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   private readonly resizeListeners = new Set<() => void>();
 
   private interstitialAd: any = null;
+  private interstitialCloseHandler: (() => void) | null = null;
   private interstitialErrorHandler: (() => void) | null = null;
+  private pendingInterstitialFinish: ((res: InterstitialResult) => void) | null = null;
+  private isRetryingInterstitial = false;
 
   constructor() {
     this.canvas = tt.createCanvas();
@@ -280,29 +286,20 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     });
   }
 
-  private settlePendingReward(res: RewardedAdResult): void {
-    const resolver = this.pendingRewardResolve;
-    this.pendingRewardResolve = null;
-    this.activeRewardScene = null;
-    this.isRetryingRewarded = false;
-    this.lastRewardErrorCode = null;
-    if (resolver) {
-      resolver(res);
-    }
-  }
-
   private initRewardedVideoSingleton(): void {
     const adUnitId = AD_CONFIG.douyin.rewardedVideo;
     if (isPlaceholderId(adUnitId) || typeof tt.createRewardedVideoAd !== 'function') {
       return;
     }
     this.rewardedAd = tt.createRewardedVideoAd({ adUnitId });
+    if (!this.rewardedAd) return;
 
     this.rewardedCloseHandler = (res: { isEnded?: boolean }) => {
-      if (!this.pendingRewardResolve) return;
+      const finish = this.pendingRewardFinish;
+      if (!finish) return;
       const scene = this.activeRewardScene || 'revive';
       const completed = Boolean(res?.isEnded);
-      this.settlePendingReward({
+      finish({
         rewarded: completed,
         reason: completed ? 'completed' : 'abandoned',
         scene,
@@ -316,9 +313,10 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
       if (this.isRetryingRewarded) {
         return;
       }
-      if (!this.pendingRewardResolve) return;
+      const finish = this.pendingRewardFinish;
+      if (!finish) return;
       const scene = this.activeRewardScene || 'revive';
-      this.settlePendingReward({
+      finish({
         rewarded: false,
         reason: 'load_failed',
         scene,
@@ -326,8 +324,8 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
       });
     };
 
-    this.rewardedAd.onClose(this.rewardedCloseHandler);
-    this.rewardedAd.onError(this.rewardedErrorHandler);
+    this.rewardedAd.onClose?.(this.rewardedCloseHandler);
+    this.rewardedAd.onError?.(this.rewardedErrorHandler);
   }
 
   public showRewardedVideoRaw(
@@ -343,38 +341,91 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
       });
     }
 
+    if (this.pendingRewardFinish) {
+      const prevFinish = this.pendingRewardFinish;
+      const prevScene = this.activeRewardScene || scene;
+      prevFinish({ rewarded: false, reason: 'abandoned', scene: prevScene });
+    }
+
     return new Promise((resolve) => {
-      this.pendingRewardResolve = resolve;
+      let settled = false;
+      let loadTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearLoadTimer = () => {
+        if (loadTimer !== null) {
+          clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+      };
+
+      const finish = (res: RewardedAdResult) => {
+        if (settled) return;
+        settled = true;
+        clearLoadTimer();
+        if (this.pendingRewardFinish === finish) {
+          this.pendingRewardFinish = null;
+          this.activeRewardScene = null;
+          this.isRetryingRewarded = false;
+          this.lastRewardErrorCode = null;
+        }
+        resolve(res);
+      };
+
+      this.pendingRewardFinish = finish;
       this.activeRewardScene = scene;
       this.isRetryingRewarded = true;
       this.lastRewardErrorCode = null;
 
-      let initialShowPromise: Promise<unknown>;
-      try {
-        initialShowPromise = Promise.resolve(this.rewardedAd.show());
-      } catch (err) {
-        initialShowPromise = Promise.reject(err);
-      }
+      loadTimer = setTimeout(() => {
+        finish({
+          rewarded: false,
+          reason: 'load_failed',
+          scene,
+          message: '广告加载超时，请稍后重试',
+        });
+      }, REWARDED_AD_LOAD_TIMEOUT_MS);
 
-      initialShowPromise
+      Promise.resolve()
+        .then(() => {
+          if (
+            settled ||
+            this.destroyed ||
+            !this.rewardedAd ||
+            this.pendingRewardFinish !== finish
+          ) {
+            return Promise.reject(new Error('rewarded_ad_unavailable'));
+          }
+          return this.rewardedAd.show();
+        })
         .catch(() => {
-          if (this.destroyed || !this.rewardedAd) {
+          if (
+            settled ||
+            this.destroyed ||
+            !this.rewardedAd ||
+            this.pendingRewardFinish !== finish
+          ) {
             return Promise.reject(new Error('rewarded_ad_unavailable'));
           }
           return Promise.resolve(this.rewardedAd.load()).then(() => {
-            if (this.destroyed || !this.rewardedAd) {
+            if (
+              settled ||
+              this.destroyed ||
+              !this.rewardedAd ||
+              this.pendingRewardFinish !== finish
+            ) {
               return Promise.reject(new Error('rewarded_ad_unavailable'));
             }
             return this.rewardedAd.show();
           });
         })
         .then(() => {
+          if (settled || this.pendingRewardFinish !== finish) return;
+          clearLoadTimer();
           this.isRetryingRewarded = false;
         })
         .catch((err: any) => {
-          if (!this.pendingRewardResolve) return;
           const code = err?.errCode ?? this.lastRewardErrorCode ?? 'ERR';
-          this.settlePendingReward({
+          finish({
             rewarded: false,
             reason: 'load_failed',
             scene,
@@ -457,15 +508,98 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
 
     if (!this.interstitialAd) {
       this.interstitialAd = tt.createInterstitialAd({ adUnitId });
-      this.interstitialErrorHandler = () => {};
-      this.interstitialAd.onError(this.interstitialErrorHandler);
+      if (!this.interstitialAd) {
+        return Promise.resolve({ shown: false, reason: 'unsupported' });
+      }
+      this.interstitialCloseHandler = () => {
+        this.pendingInterstitialFinish?.({ shown: true, reason: 'shown' });
+      };
+      this.interstitialErrorHandler = () => {
+        if (this.isRetryingInterstitial) return;
+        this.pendingInterstitialFinish?.({ shown: false, reason: 'load_failed' });
+      };
+      this.interstitialAd.onClose?.(this.interstitialCloseHandler);
+      this.interstitialAd.onError?.(this.interstitialErrorHandler);
     }
 
-    return this.interstitialAd
-      .show()
-      .catch(() => this.interstitialAd?.load().then(() => this.interstitialAd?.show()))
-      .then(() => ({ shown: true, reason: 'shown' as const }))
-      .catch(() => ({ shown: false, reason: 'load_failed' as const }));
+    if (this.pendingInterstitialFinish) {
+      this.pendingInterstitialFinish({ shown: false, reason: 'load_failed' });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let loadTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearLoadTimer = () => {
+        if (loadTimer !== null) {
+          clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+      };
+
+      const finish = (res: InterstitialResult) => {
+        if (settled) return;
+        settled = true;
+        clearLoadTimer();
+        if (this.pendingInterstitialFinish === finish) {
+          this.pendingInterstitialFinish = null;
+          this.isRetryingInterstitial = false;
+        }
+        resolve(res);
+      };
+
+      this.pendingInterstitialFinish = finish;
+      this.isRetryingInterstitial = true;
+
+      loadTimer = setTimeout(() => {
+        finish({ shown: false, reason: 'load_failed' });
+      }, INTERSTITIAL_LOAD_TIMEOUT_MS);
+
+      Promise.resolve()
+        .then(() => {
+          if (
+            settled ||
+            this.destroyed ||
+            !this.interstitialAd ||
+            this.pendingInterstitialFinish !== finish
+          ) {
+            return Promise.reject(new Error('interstitial_unavailable'));
+          }
+          return this.interstitialAd.show();
+        })
+        .catch(() => {
+          if (
+            settled ||
+            this.destroyed ||
+            !this.interstitialAd ||
+            this.pendingInterstitialFinish !== finish
+          ) {
+            return Promise.reject(new Error('interstitial_unavailable'));
+          }
+          return Promise.resolve(this.interstitialAd.load?.()).then(() => {
+            if (
+              settled ||
+              this.destroyed ||
+              !this.interstitialAd ||
+              this.pendingInterstitialFinish !== finish
+            ) {
+              return Promise.reject(new Error('interstitial_unavailable'));
+            }
+            return this.interstitialAd.show();
+          });
+        })
+        .then(() => {
+          if (settled || this.pendingInterstitialFinish !== finish) return;
+          clearLoadTimer();
+          this.isRetryingInterstitial = false;
+          if (typeof this.interstitialAd?.onClose !== 'function') {
+            finish({ shown: true, reason: 'shown' });
+          }
+        })
+        .catch(() => {
+          finish({ shown: false, reason: 'load_failed' });
+        });
+    });
   }
 
   public trackEventRaw(event: AnalyticsEvent): void {
@@ -482,11 +616,16 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     if (this.destroyed) return;
     this.destroyed = true;
 
-    if (this.pendingRewardResolve) {
+    if (this.pendingRewardFinish) {
+      const finish = this.pendingRewardFinish;
       const scene = this.activeRewardScene || 'revive';
-      this.settlePendingReward({ rewarded: false, reason: 'abandoned', scene });
+      finish({ rewarded: false, reason: 'abandoned', scene });
+    }
+    if (this.pendingInterstitialFinish) {
+      this.pendingInterstitialFinish({ shown: false, reason: 'load_failed' });
     }
     this.isRetryingRewarded = false;
+    this.isRetryingInterstitial = false;
     this.lastRewardErrorCode = null;
     this.bannerHeight = 0;
     this.bannerVisible = false;
@@ -510,8 +649,10 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     }
 
     if (this.interstitialAd) {
+      if (this.interstitialCloseHandler) this.interstitialAd.offClose?.(this.interstitialCloseHandler);
       if (this.interstitialErrorHandler) this.interstitialAd.offError?.(this.interstitialErrorHandler);
       this.interstitialAd.destroy?.();
+      this.interstitialCloseHandler = null;
       this.interstitialErrorHandler = null;
       this.interstitialAd = null;
     }

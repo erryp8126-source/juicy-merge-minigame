@@ -21,6 +21,7 @@ import {
   DROPPER_Y,
   GAME_MODES,
   JAR_RECT,
+  VIRTUAL_H,
   VIRTUAL_W,
   type BoardSnapshot,
   type FloatingText,
@@ -58,6 +59,7 @@ export class GameEngine {
   private gameOverInterstitialTimer: ReturnType<typeof setTimeout> | null = null;
 
   private phase: GamePhase = 'playing';
+  private runId = 0;
   private shopReturnPhase: 'playing' | 'game_over' = 'playing';
   private pendingPropModal: PropType | null = null;
 
@@ -260,6 +262,7 @@ export class GameEngine {
 
   public destroy(): void {
     this.isRunning = false;
+    this.runId += 1;
     this.lastTimestamp = 0;
     if (this.rafId) {
       this.adapter.cancelFrame(this.rafId);
@@ -317,6 +320,7 @@ export class GameEngine {
   }
 
   public startNewRun(trackEvent = true, clearSnapshot = true): void {
+    this.runId += 1;
     if (this.gameOverInterstitialTimer !== null) {
       clearTimeout(this.gameOverInterstitialTimer);
       this.gameOverInterstitialTimer = null;
@@ -969,10 +973,31 @@ export class GameEngine {
       return;
     }
 
+    const reqRunId = this.runId;
     const scene = `prop_${propId}` as RewardedAdScene;
     const res = await this.adManager.showRewardedVideo(scene, `免费使用【${rule.label}】1 次`);
+    if (
+      !this.isRunning ||
+      this.runId !== reqRunId ||
+      this.phase !== 'prop_modal' ||
+      this.pendingPropModal !== propId
+    ) {
+      return;
+    }
     if (!res.rewarded) {
       this.showAdFailureToast(res, '完整观看视频即可免费领取道具');
+      return;
+    }
+    if (propId === 'rainbow' && this.currentIsRainbow) {
+      this.pendingPropModal = null;
+      this.phase = 'playing';
+      this.showToast('🌈 当前已经装填了万能彩球！');
+      return;
+    }
+    if (pState.adUsed >= rule.maxAdUsesPerRun) {
+      this.pendingPropModal = null;
+      this.phase = 'playing';
+      this.showToast('本局该道具的视频免费次数已达上限');
       return;
     }
 
@@ -1103,7 +1128,7 @@ export class GameEngine {
 
       this.adapter.playSound('undo');
       this.adapter.vibrate('light');
-      this.persistRunSnapshot(false);
+      this.persistRunSnapshot(true);
       if (snap.stepCoinsEarned > 0) {
         this.showToast(`↩️ 已撤回并回退本步奖励 ${snap.stepCoinsEarned} 金币`);
       } else if (preserveRainbow && !snap.currentIsRainbow) {
@@ -1166,7 +1191,10 @@ export class GameEngine {
   }
 
   private async handleReviveWatchAd(): Promise<void> {
-    if (this.reviveReason === 'time_up') {
+    const reqRunId = this.runId;
+    const reqReason = this.reviveReason;
+
+    if (reqReason === 'time_up') {
       if (this.blitzOvertimeUsed >= AD_CONFIG.blitz.maxOvertimePerRun) {
         this.enterGameOver();
         return;
@@ -1175,8 +1203,20 @@ export class GameEngine {
         'blitz_overtime',
         `极速模式加时 +${AD_CONFIG.blitz.overtimeSeconds} 秒继续冲刺`,
       );
+      if (
+        !this.isRunning ||
+        this.runId !== reqRunId ||
+        this.phase !== 'revive_prompt' ||
+        this.reviveReason !== reqReason
+      ) {
+        return;
+      }
       if (!res.rewarded) {
         this.showAdFailureToast(res, '未完整观看视频，暂未获得加时');
+        return;
+      }
+      if (this.blitzOvertimeUsed >= AD_CONFIG.blitz.maxOvertimePerRun) {
+        this.enterGameOver();
         return;
       }
       this.performBlitzOvertime();
@@ -1193,8 +1233,20 @@ export class GameEngine {
       'revive',
       `立即清除 ${clearPreview} 个危险水果 + ${AD_CONFIG.revive.safeSeconds}秒护盾`,
     );
+    if (
+      !this.isRunning ||
+      this.runId !== reqRunId ||
+      this.phase !== 'revive_prompt' ||
+      this.reviveReason !== reqReason
+    ) {
+      return;
+    }
     if (!res.rewarded) {
       this.showAdFailureToast(res, '未完整观看视频，暂未复活');
+      return;
+    }
+    if (this.revivesUsed >= AD_CONFIG.revive.maxPerRun) {
+      this.enterGameOver();
       return;
     }
 
@@ -1315,11 +1367,20 @@ export class GameEngine {
   }
 
   private async handleDoubleCoinsAd(): Promise<void> {
-    if (this.doubleCoinsClaimed) return;
+    if (this.doubleCoinsClaimed || this.phase !== 'game_over') return;
+    const reqRunId = this.runId;
     const res = await this.adManager.showRewardedVideo(
       'double_coins',
       `额外领取 +${this.runCoinsEarned} 金币（双倍结算）`,
     );
+    if (
+      !this.isRunning ||
+      this.runId !== reqRunId ||
+      this.phase !== 'game_over' ||
+      this.doubleCoinsClaimed
+    ) {
+      return;
+    }
     if (!res.rewarded) {
       this.showAdFailureToast(res, '完整观看视频才能领取双倍金币哦');
       return;
@@ -1335,12 +1396,22 @@ export class GameEngine {
   }
 
   private async handleUnlockSkinViaAd(themeId: ThemeId): Promise<void> {
+    if (this.store.getData().unlockedThemes.includes(themeId)) {
+      return;
+    }
+    const reqRunId = this.runId;
     const theme = THEMES[themeId];
     const currentProg = this.store.getData().themeAdProgress[themeId] || 0;
     const res = await this.adManager.showRewardedVideo(
       'unlock_skin',
       `解锁【${theme.name}】主题进度 (${currentProg + 1}/${theme.unlockAdsRequired})`,
     );
+    if (!this.isRunning || this.runId !== reqRunId || this.phase !== 'skin_shop') {
+      return;
+    }
+    if (this.store.getData().unlockedThemes.includes(themeId)) {
+      return;
+    }
     if (!res.rewarded) {
       this.showAdFailureToast(res, '完整观看视频可累计皮肤解锁进度');
       return;
@@ -1386,8 +1457,12 @@ export class GameEngine {
   }
 
   private async handleShareScore(): Promise<void> {
-    const ok = await this.adapter.shareGame('元气大西瓜', this.score, GAME_MODES[this.mode].label);
-    this.adManager.track('share_click', { score: this.score, mode: this.mode, shared: ok });
+    const reqRunId = this.runId;
+    const shareScore = this.score;
+    const shareMode = this.mode;
+    const ok = await this.adapter.shareGame('元气大西瓜', shareScore, GAME_MODES[shareMode].label);
+    if (!this.isRunning || this.runId !== reqRunId) return;
+    this.adManager.track('share_click', { score: shareScore, mode: shareMode, shared: ok });
     if (this.adapter.platform === 'web') {
       if (ok) {
         this.showToast('📋 战绩文案已复制，快发给好友吧！');
@@ -1450,8 +1525,8 @@ export class GameEngine {
       fruits: this.fruits.map((f) => ({
         level: f.level,
         isRainbow: f.isRainbow,
-        x: Math.round(f.x * 10) / 10,
-        y: Math.round(f.y * 10) / 10,
+        x: Math.max(0, Math.min(VIRTUAL_W, Math.round(f.x * 10) / 10)),
+        y: Math.max(0, Math.min(VIRTUAL_H, Math.round(f.y * 10) / 10)),
         radius: f.radius,
         angle: Math.round(f.angle * 100) / 100,
       })),
@@ -1475,6 +1550,7 @@ export class GameEngine {
   }
 
   private restoreRunSnapshot(snap: PersistedRunSnapshot): void {
+    this.runId += 1;
     this.pendingResumeSnapshot = null;
     this.lastSnapshot = null;
     this.particles = [];
@@ -1623,11 +1699,15 @@ export class GameEngine {
         ? 1 / 60
         : Math.min(0.05, Math.max(0.001, rawDt));
 
-    this.update(dt);
-    this.renderFrame();
-
-    if (this.isRunning) {
-      this.rafId = this.adapter.requestFrame(this.loop);
+    try {
+      this.update(dt);
+      this.renderFrame();
+    } catch (err) {
+      console.error('[GameEngine] frame loop error:', err);
+    } finally {
+      if (this.isRunning) {
+        this.rafId = this.adapter.requestFrame(this.loop);
+      }
     }
   };
 

@@ -17,6 +17,7 @@ export interface WebAdOverlayBridge {
   showInterstitial(scene: string): Promise<InterstitialResult>;
   setBannerVisible(visible: boolean): void;
   showShareFallback(shareText: string): Promise<boolean>;
+  destroy?(): void;
 }
 
 /**
@@ -69,6 +70,7 @@ export class WebPlatformAdapter implements IPlatformAdapter {
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (activePointerId !== null) return;
       activePointerId = e.pointerId;
       try {
         this.canvas.setPointerCapture(e.pointerId);
@@ -86,9 +88,20 @@ export class WebPlatformAdapter implements IPlatformAdapter {
       handlers.onMove(p.x, p.y);
     };
 
+    const releaseCapture = (pointerId: number) => {
+      try {
+        if (this.canvas.hasPointerCapture?.(pointerId)) {
+          this.canvas.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore release pointer capture failures
+      }
+    };
+
     const onPointerUp = (e: PointerEvent) => {
       if (activePointerId !== null && e.pointerId !== activePointerId) return;
       activePointerId = null;
+      releaseCapture(e.pointerId);
       const p = toLocal(e);
       handlers.onUp(p.x, p.y);
     };
@@ -96,6 +109,7 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     const onPointerCancel = (e: PointerEvent) => {
       if (activePointerId !== null && e.pointerId !== activePointerId) return;
       activePointerId = null;
+      releaseCapture(e.pointerId);
       handlers.onCancel?.();
     };
 
@@ -271,5 +285,7 @@ export class WebPlatformAdapter implements IPlatformAdapter {
 
   public destroy(): void {
     this.adBridge.setBannerVisible(false);
+    this.adBridge.destroy?.();
+    this.synth.close();
   }
 }

@@ -236,6 +236,10 @@ export class AdManager {
       }
       this.emitMetrics();
       return res;
+    } catch {
+      this.track('ad_interstitial_skipped', { reason: 'load_failed' });
+      this.emitMetrics();
+      return { shown: false, reason: 'load_failed' };
     } finally {
       this.isShowingModalAd = false;
     }
@@ -256,6 +260,9 @@ export class AdManager {
       }
       this.emitMetrics();
       return res;
+    } catch {
+      this.emitMetrics();
+      return { shown: false, reason: 'load_failed' };
     } finally {
       this.isShowingModalAd = false;
     }

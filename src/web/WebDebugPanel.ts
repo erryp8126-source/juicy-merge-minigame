@@ -2,7 +2,7 @@ import type { RewardedAdScene } from '../config/adConfig';
 import type { GameEngine } from '../game/GameEngine';
 import type { AdManager } from '../platform/AdManager';
 import type { AdMetricsSnapshot } from '../platform/types';
-import { SCENE_TITLES, type WebAdOverlay } from './WebAdOverlay';
+import { escapeHtml, SCENE_TITLES, type WebAdOverlay } from './WebAdOverlay';
 
 /**
  * Web 本地开发 IAA 调试抽屉（仅在 import.meta.env.DEV 为真时按需动态挂载，生产构建自动剥离）
@@ -11,10 +11,10 @@ export function mountWebDebugPanel(
   adOverlay: WebAdOverlay,
   adManager: AdManager,
   engine: GameEngine,
-): void {
+): () => void {
   const appEl = document.getElementById('app');
   if (!appEl || document.getElementById('debug-toggle-btn')) {
-    return;
+    return () => {};
   }
 
   const toggleBtn = document.createElement('button');
@@ -30,10 +30,12 @@ export function mountWebDebugPanel(
   appEl.appendChild(toggleBtn);
   appEl.appendChild(drawerEl);
 
+  let destroyed = false;
   let drawerOpen = false;
   let latestMetrics: AdMetricsSnapshot | null = null;
 
   const renderDebugDrawer = (): void => {
+    if (destroyed) return;
     const m = latestMetrics;
     const req = m?.rewardedRequests ?? 0;
     const ok = m?.rewardedCompleted ?? 0;
@@ -50,10 +52,10 @@ export function mountWebDebugPanel(
       sceneEntries.length === 0
         ? '<div class="dbg-log-item">尚无激励视频触发记录</div>'
         : sceneEntries
-            .map(
-              ([k, v]) =>
-                `<div class="dbg-log-item">${SCENE_TITLES[k as RewardedAdScene] || k}: 请求 ${v.requests} / 发奖 ${v.completed}</div>`,
-            )
+            .map(([k, v]) => {
+              const title = escapeHtml(SCENE_TITLES[k as RewardedAdScene] || k);
+              return `<div class="dbg-log-item">${title}: 请求 ${v.requests} / 发奖 ${v.completed}</div>`;
+            })
             .join('');
 
     const logsHtml =
@@ -62,8 +64,12 @@ export function mountWebDebugPanel(
         : m.recentEvents
             .slice(0, 8)
             .map((e) => {
-              const t = new Date(e.timestamp).toLocaleTimeString('zh-CN', { hour12: false });
-              return `<div class="dbg-log-item">[${t}] ${e.name} ${e.params ? JSON.stringify(e.params) : ''}</div>`;
+              const t = escapeHtml(
+                new Date(e.timestamp).toLocaleTimeString('zh-CN', { hour12: false }),
+              );
+              const name = escapeHtml(e.name);
+              const params = e.params ? escapeHtml(JSON.stringify(e.params)) : '';
+              return `<div class="dbg-log-item">[${t}] ${name} ${params}</div>`;
             })
             .join('');
 
@@ -166,16 +172,33 @@ export function mountWebDebugPanel(
     });
   };
 
-  toggleBtn.addEventListener('click', () => {
+  const onToggleClick = (): void => {
+    if (destroyed) return;
     drawerOpen = !drawerOpen;
     drawerEl.classList.toggle('hidden', !drawerOpen);
     if (drawerOpen) renderDebugDrawer();
-  });
+  };
+  toggleBtn.addEventListener('click', onToggleClick);
 
-  adManager.subscribe((metrics) => {
+  const unsubscribe = adManager.subscribe((metrics) => {
+    if (destroyed) return;
     latestMetrics = metrics;
     if (drawerOpen) {
       renderDebugDrawer();
     }
   });
+
+  const destroy = (): void => {
+    if (destroyed) return;
+    destroyed = true;
+    unsubscribe();
+    toggleBtn.removeEventListener('click', onToggleClick);
+    drawerOpen = false;
+    drawerEl.innerHTML = '';
+    toggleBtn.remove();
+    drawerEl.remove();
+  };
+
+  adOverlay.registerCleanup(destroy);
+  return destroy;
 }
