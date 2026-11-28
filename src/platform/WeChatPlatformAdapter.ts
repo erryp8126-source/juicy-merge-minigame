@@ -220,10 +220,13 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
     return this.audioPool.isMuted();
   }
 
-  public async shareGame(title: string, score: number): Promise<boolean> {
+  public async shareGame(title: string, score: number, modeLabel?: string): Promise<boolean> {
     if (typeof wx.shareAppMessage !== 'function') return false;
+    const shareTitle = modeLabel
+      ? `${title} 我在【${modeLabel}】中砍下 ${score} 分，快来挑战！`
+      : `${title} 我合成了 ${score} 分，快来挑战！`;
     wx.shareAppMessage({
-      title: `${title} 我合成了 ${score} 分，快来挑战！`,
+      title: shareTitle,
     });
     return true;
   }

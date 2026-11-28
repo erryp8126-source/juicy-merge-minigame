@@ -1,7 +1,8 @@
-import type { PropType } from '../config/adConfig';
-import type { ThemeId } from '../config/themes';
+import { AD_CONFIG, type PropType } from '../config/adConfig';
+import { DISCOVERY_REWARD_COINS, THEME_IDS, type ThemeId } from '../config/themes';
 import type { IPlatformAdapter } from '../platform/types';
 import type {
+  GameMode,
   PersistedFruitData,
   PersistedRunSnapshot,
   RunPropState,
@@ -15,6 +16,11 @@ const RUN_SNAPSHOT_DEBOUNCE_MS = 450;
 
 const DEFAULT_SAVE: SaveData = {
   bestScore: 0,
+  bestScoreByMode: {
+    classic: 0,
+    blitz: 0,
+    bouncy: 0,
+  },
   coins: 120,
   activeTheme: 'fruit',
   unlockedThemes: ['fruit'],
@@ -22,6 +28,15 @@ const DEFAULT_SAVE: SaveData = {
     fruit: 0,
     planet: 0,
     dessert: 0,
+    capybara: 0,
+    cats: 0,
+  },
+  discoveredByTheme: {
+    fruit: [],
+    planet: [],
+    dessert: [],
+    capybara: [],
+    cats: [],
   },
   muted: false,
   totalWatermelons: 0,
@@ -32,6 +47,32 @@ const DEFAULT_SAVE: SaveData = {
 function sanitizeNonNegInt(val: unknown, fallback = 0): number {
   const n = Number(val);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+function isValidThemeId(val: unknown): val is ThemeId {
+  return (
+    val === 'fruit' ||
+    val === 'planet' ||
+    val === 'dessert' ||
+    val === 'capybara' ||
+    val === 'cats'
+  );
+}
+
+function isValidGameMode(val: unknown): val is GameMode {
+  return val === 'classic' || val === 'blitz' || val === 'bouncy';
+}
+
+function sanitizeDiscoveredLevels(arr: unknown): number[] {
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set<number>();
+  for (let i = 0; i < arr.length; i++) {
+    const n = Number(arr[i]);
+    if (Number.isInteger(n) && n >= 0 && n <= 10) {
+      seen.add(n);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
 }
 
 /**
@@ -60,27 +101,67 @@ export class GameStore {
 
       const parsed = JSON.parse(raw) as Partial<SaveData>;
       const unlocked: ThemeId[] = Array.isArray(parsed.unlockedThemes)
-        ? parsed.unlockedThemes.filter(
-            (t): t is ThemeId => t === 'fruit' || t === 'planet' || t === 'dessert',
-          )
+        ? parsed.unlockedThemes.filter(isValidThemeId)
         : ['fruit'];
       if (!unlocked.includes('fruit')) unlocked.unshift('fruit');
 
       const activeTheme: ThemeId =
-        parsed.activeTheme && unlocked.includes(parsed.activeTheme) ? parsed.activeTheme : 'fruit';
+        parsed.activeTheme && isValidThemeId(parsed.activeTheme) && unlocked.includes(parsed.activeTheme)
+          ? parsed.activeTheme
+          : 'fruit';
+
+      const themeAdProgress: Record<ThemeId, number> = {
+        fruit: 0,
+        planet: 0,
+        dessert: 0,
+        capybara: 0,
+        cats: 0,
+      };
+      const discoveredByTheme: Record<ThemeId, number[]> = {
+        fruit: [],
+        planet: [],
+        dessert: [],
+        capybara: [],
+        cats: [],
+      };
+      const rawAdProg = parsed.themeAdProgress as Record<string, unknown> | undefined;
+      const rawDiscovered = parsed.discoveredByTheme as Record<string, unknown> | undefined;
+      for (const tid of THEME_IDS) {
+        if (tid !== 'fruit') {
+          themeAdProgress[tid] = sanitizeNonNegInt(rawAdProg?.[tid], 0);
+        }
+        discoveredByTheme[tid] = sanitizeDiscoveredLevels(rawDiscovered?.[tid]);
+      }
+
+      const totalWatermelons = sanitizeNonNegInt(parsed.totalWatermelons, 0);
+      if (!parsed.discoveredByTheme && totalWatermelons > 0) {
+        discoveredByTheme[activeTheme] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+      }
+
+      const legacyBest = sanitizeNonNegInt(parsed.bestScore, 0);
+      const rawBestByMode = parsed.bestScoreByMode as Record<string, unknown> | undefined;
+      const bestScoreByMode: Record<GameMode, number> = {
+        classic: sanitizeNonNegInt(rawBestByMode?.classic, legacyBest),
+        blitz: sanitizeNonNegInt(rawBestByMode?.blitz, 0),
+        bouncy: sanitizeNonNegInt(rawBestByMode?.bouncy, 0),
+      };
+      const bestScore = Math.max(
+        legacyBest,
+        bestScoreByMode.classic,
+        bestScoreByMode.blitz,
+        bestScoreByMode.bouncy,
+      );
 
       return {
-        bestScore: sanitizeNonNegInt(parsed.bestScore, 0),
+        bestScore,
+        bestScoreByMode,
         coins: sanitizeNonNegInt(parsed.coins, DEFAULT_SAVE.coins),
         activeTheme,
         unlockedThemes: unlocked,
-        themeAdProgress: {
-          fruit: 0,
-          planet: sanitizeNonNegInt(parsed.themeAdProgress?.planet, 0),
-          dessert: sanitizeNonNegInt(parsed.themeAdProgress?.dessert, 0),
-        },
+        themeAdProgress,
+        discoveredByTheme,
         muted: Boolean(parsed.muted),
-        totalWatermelons: sanitizeNonNegInt(parsed.totalWatermelons, 0),
+        totalWatermelons,
         totalGames: sanitizeNonNegInt(parsed.totalGames, 0),
         hasCompletedTutorial: Boolean(parsed.hasCompletedTutorial),
       };
@@ -92,8 +173,16 @@ export class GameStore {
   private cloneDefault(): SaveData {
     return {
       ...DEFAULT_SAVE,
+      bestScoreByMode: { ...DEFAULT_SAVE.bestScoreByMode },
       unlockedThemes: [...DEFAULT_SAVE.unlockedThemes],
       themeAdProgress: { ...DEFAULT_SAVE.themeAdProgress },
+      discoveredByTheme: {
+        fruit: [],
+        planet: [],
+        dessert: [],
+        capybara: [],
+        cats: [],
+      },
     };
   }
 
@@ -125,24 +214,39 @@ export class GameStore {
 
   public getData(): Readonly<SaveData> {
     if (!this.cachedData) {
+      const frozenDiscovered = {} as Record<ThemeId, number[]>;
+      for (const tid of THEME_IDS) {
+        frozenDiscovered[tid] = Object.freeze([
+          ...(this.data.discoveredByTheme[tid] || []),
+        ]) as number[];
+      }
       this.cachedData = Object.freeze({
         ...this.data,
+        bestScoreByMode: Object.freeze({ ...this.data.bestScoreByMode }),
         unlockedThemes: Object.freeze([...this.data.unlockedThemes]) as ThemeId[],
         themeAdProgress: Object.freeze({ ...this.data.themeAdProgress }),
+        discoveredByTheme: Object.freeze(frozenDiscovered),
       });
     }
     return this.cachedData;
   }
 
-  public updateBestScore(score: number): boolean {
+  public updateBestScore(score: number, mode: GameMode = 'classic'): boolean {
     if (!Number.isFinite(score)) return false;
     const clean = Math.max(0, Math.floor(score));
+    const prevModeBest = this.data.bestScoreByMode[mode] || 0;
+    let isModeRecord = false;
+    if (clean > prevModeBest) {
+      this.data.bestScoreByMode[mode] = clean;
+      isModeRecord = true;
+    }
     if (clean > this.data.bestScore) {
       this.data.bestScore = clean;
-      this.save();
-      return true;
     }
-    return false;
+    if (isModeRecord) {
+      this.save();
+    }
+    return isModeRecord;
   }
 
   public addCoins(amount: number): void {
@@ -205,6 +309,29 @@ export class GameStore {
   public recordWatermelon(): void {
     this.data.totalWatermelons += 1;
     this.save();
+  }
+
+  public recordDiscovery(
+    themeId: ThemeId,
+    level: number,
+  ): { isNew: boolean; rewardCoins: number } {
+    if (!Number.isInteger(level) || level < 0 || level > 10) {
+      return { isNew: false, rewardCoins: 0 };
+    }
+    const list = this.data.discoveredByTheme[themeId] ?? [];
+    if (list.includes(level)) {
+      return { isNew: false, rewardCoins: 0 };
+    }
+    list.push(level);
+    list.sort((a, b) => a - b);
+    this.data.discoveredByTheme[themeId] = list;
+
+    const rewardCoins = DISCOVERY_REWARD_COINS[level] ?? 0;
+    if (rewardCoins > 0) {
+      this.data.coins += rewardCoins;
+    }
+    this.save();
+    return { isNew: true, rewardCoins };
   }
 
   public markTutorialCompleted(): void {
@@ -349,9 +476,21 @@ export class GameStore {
           ? Math.min(Math.floor(rawSavedAt), nowMs)
           : nowMs;
 
+      const mode: GameMode = isValidGameMode(parsed.mode) ? parsed.mode : 'classic';
+      const rawBlitzTime = Number(parsed.blitzTimeLeft);
+      const blitzTimeLeft =
+        mode === 'blitz'
+          ? Number.isFinite(rawBlitzTime) && rawBlitzTime >= 0
+            ? Math.min(600, rawBlitzTime)
+            : AD_CONFIG.blitz.durationSeconds
+          : 0;
+
       return {
         version: 1,
         savedAt,
+        mode,
+        blitzTimeLeft,
+        blitzOvertimeUsed: sanitizeNonNegInt(parsed.blitzOvertimeUsed, 0),
         fruits: cleanFruits,
         score: sanitizeNonNegInt(parsed.score, 0),
         currentLevel,

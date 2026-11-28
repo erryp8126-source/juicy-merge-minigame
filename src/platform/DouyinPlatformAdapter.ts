@@ -218,8 +218,11 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     return this.audioPool.isMuted();
   }
 
-  public async shareGame(title: string, score: number): Promise<boolean> {
+  public async shareGame(title: string, score: number, modeLabel?: string): Promise<boolean> {
     if (typeof tt.shareAppMessage !== 'function') return false;
+    const shareTitle = modeLabel
+      ? `${title} 我在【${modeLabel}】中砍下 ${score} 分，敢来挑战吗？`
+      : `${title} 我合成了 ${score} 分，敢来挑战吗？`;
     return new Promise((resolve) => {
       let settled = false;
       let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -239,7 +242,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
 
       try {
         tt.shareAppMessage({
-          title: `${title} 我合成了 ${score} 分，敢来挑战吗？`,
+          title: shareTitle,
           success: () => finish(true),
           fail: () => finish(false),
           complete: () => finish(false),

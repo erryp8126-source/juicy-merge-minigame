@@ -1,5 +1,11 @@
 import { AD_CONFIG, type PropType, type RewardedAdScene } from '../config/adConfig';
-import { THEMES, TIER_RADII, TIER_SCORES, type ThemeId } from '../config/themes';
+import {
+  THEMES,
+  THEME_LIST,
+  TIER_RADII,
+  TIER_SCORES,
+  type ThemeId,
+} from '../config/themes';
 import type { AdManager } from '../platform/AdManager';
 import {
   getMonotonicNow,
@@ -13,11 +19,13 @@ import {
   DANGER_LIMIT_SEC,
   DANGER_Y,
   DROPPER_Y,
+  GAME_MODES,
   JAR_RECT,
   VIRTUAL_W,
   type BoardSnapshot,
   type FloatingText,
   type FruitBody,
+  type GameMode,
   type GamePhase,
   type GameRenderState,
   type Particle,
@@ -26,10 +34,9 @@ import {
   type TutorialStep,
 } from './types';
 
-const DROP_COOLDOWN_SEC = 0.38;
 const COMBO_WINDOW_SEC = 1.65;
-const AIM_ZONE_MIN_Y = 108;
-const CANCEL_DROP_Y = 66;
+const AIM_ZONE_MIN_Y = 114;
+const CANCEL_DROP_Y = 82;
 const CANCEL_REBOUND_SEC = 0.16;
 const TUTORIAL_PROP_ORDER: readonly PropType[] = ['rainbow', 'hammer', 'shake', 'undo'];
 
@@ -88,7 +95,16 @@ export class GameEngine {
   private revivePreviewClearCount = 0;
   private revivesUsed = 0;
   private hitstopTimer = 0;
-  private firstWatermelonBannerTimer = 0;
+  private mode: GameMode = 'classic';
+  private blitzTimeLeft = 0;
+  private blitzOvertimeUsed = 0;
+  private reviveReason: 'overflow' | 'time_up' = 'overflow';
+  private shopPage = 0;
+  private bannerQueue: Array<{ text: string; accent: 'gold' | 'emerald'; duration: number }> = [];
+  private activeBannerText = '';
+  private activeBannerAccent: 'gold' | 'emerald' = 'gold';
+  private activeBannerTimer = 0;
+  private activeBannerDuration = 2.6;
   private tutorialStep: TutorialStep = 4;
   private tutorialStep2Timer = 0;
   private pendingResumeSnapshot: PersistedRunSnapshot | null = null;
@@ -171,7 +187,17 @@ export class GameEngine {
       shakeVisualTimer: 0,
       flashAlpha: 0,
       flashColor: '#FFFFFF',
-      firstWatermelonBannerTimer: 0,
+      mode: 'classic',
+      blitzTimeLeft: 0,
+      blitzOvertimeUsed: 0,
+      reviveReason: 'overflow',
+      bannerText: '',
+      bannerAccent: 'gold',
+      bannerTimer: 0,
+      bannerDuration: 2.6,
+      resumeSnapshotMode: 'classic',
+      shopPage: 0,
+      discoveredByTheme: this.store.getData().discoveredByTheme,
       adLoading: false,
       tutorialStep: this.tutorialStep,
       tutorialHighlightProp: null,
@@ -314,7 +340,12 @@ export class GameEngine {
     this.revivePreviewClearCount = 0;
     this.revivesUsed = 0;
     this.hitstopTimer = 0;
-    this.firstWatermelonBannerTimer = 0;
+    this.blitzTimeLeft = GAME_MODES[this.mode].blitzSeconds;
+    this.blitzOvertimeUsed = 0;
+    this.reviveReason = 'overflow';
+    this.activeBannerTimer = 0;
+    this.activeBannerText = '';
+    this.bannerQueue = [];
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
     this.rainbowActivateTimer = 0;
@@ -323,8 +354,38 @@ export class GameEngine {
     this.props = this.createInitialProps();
 
     if (trackEvent) {
-      this.adManager.track('game_start', { theme: this.store.getData().activeTheme });
+      this.adManager.track('game_start', {
+        theme: this.store.getData().activeTheme,
+        mode: this.mode,
+      });
     }
+  }
+
+  private getActiveThemeShopPage(): number {
+    const active = this.store.getData().activeTheme;
+    const idx = THEME_LIST.findIndex((t) => t.id === active);
+    return Math.max(0, Math.floor(Math.max(0, idx) / 3));
+  }
+
+  private enqueueBanner(text: string, accent: 'gold' | 'emerald', duration = 2.6): void {
+    if (this.activeBannerTimer <= 0 && this.bannerQueue.length === 0) {
+      this.activeBannerText = text;
+      this.activeBannerAccent = accent;
+      this.activeBannerDuration = duration;
+      this.activeBannerTimer = duration;
+      return;
+    }
+    if (this.bannerQueue.length < 4) {
+      this.bannerQueue.push({ text, accent, duration });
+    }
+  }
+
+  private switchMode(nextMode: GameMode): void {
+    this.adapter.playSound('button');
+    this.mode = nextMode;
+    this.renderer.resetLayerCaches();
+    this.startNewRun(true, true);
+    this.showToast(`✨ 已切换至【${GAME_MODES[nextMode].label}】`);
   }
 
   private rollNextDropLevel(): number {
@@ -490,7 +551,11 @@ export class GameEngine {
       this.enterTutorialStep3();
     }
 
-    this.dropCooldown = DROP_COOLDOWN_SEC;
+    if (!this.currentIsRainbow && this.currentLevel <= 3) {
+      this.store.recordDiscovery(this.store.getData().activeTheme, this.currentLevel);
+    }
+
+    this.dropCooldown = GAME_MODES[this.mode].dropCooldown;
     this.currentIsRainbow = false;
     this.rainbowActivateTimer = 0;
     this.undoConfirmPending = false;
@@ -589,6 +654,7 @@ export class GameEngine {
     }
     if (id === 'hud_skin') {
       this.shopReturnPhase = 'playing';
+      this.shopPage = this.getActiveThemeShopPage();
       this.phase = 'skin_shop';
       return;
     }
@@ -673,16 +739,37 @@ export class GameEngine {
       void this.handleShareScore();
       return;
     }
+    if (id === 'mode_classic' || id === 'mode_blitz' || id === 'mode_bouncy') {
+      const targetMode = id.replace('mode_', '') as GameMode;
+      if (targetMode !== this.mode) {
+        this.switchMode(targetMode);
+      }
+      return;
+    }
+
     if (id === 'gameover_open_shop') {
       this.shopReturnPhase = 'game_over';
+      this.shopPage = this.getActiveThemeShopPage();
       this.phase = 'skin_shop';
       return;
     }
 
     // 皮肤商店操作
+    if (id === 'skin_shop_prev') {
+      this.shopPage = Math.max(0, this.shopPage - 1);
+      this.adapter.playSound('button');
+      return;
+    }
+    if (id === 'skin_shop_next') {
+      const maxPage = Math.max(0, Math.ceil(THEME_LIST.length / 3) - 1);
+      this.shopPage = Math.min(maxPage, this.shopPage + 1);
+      this.adapter.playSound('button');
+      return;
+    }
     if (id.startsWith('skin_select_')) {
       const tid = id.replace('skin_select_', '') as ThemeId;
       if (this.store.setActiveTheme(tid)) {
+        this.renderer.resetLayerCaches();
         this.adapter.playSound('unlock');
         this.showToast(`✨ 已切换主题：${THEMES[tid].name}`);
       }
@@ -929,6 +1016,23 @@ export class GameEngine {
   }
 
   private async handleReviveWatchAd(): Promise<void> {
+    if (this.reviveReason === 'time_up') {
+      if (this.blitzOvertimeUsed >= AD_CONFIG.blitz.maxOvertimePerRun) {
+        this.enterGameOver();
+        return;
+      }
+      const res = await this.adManager.showRewardedVideo(
+        'blitz_overtime',
+        `极速模式加时 +${AD_CONFIG.blitz.overtimeSeconds} 秒继续冲刺`,
+      );
+      if (!res.rewarded) {
+        this.showAdFailureToast(res, '未完整观看视频，暂未获得加时');
+        return;
+      }
+      this.performBlitzOvertime();
+      return;
+    }
+
     if (this.revivesUsed >= AD_CONFIG.revive.maxPerRun) {
       this.enterGameOver();
       return;
@@ -945,6 +1049,28 @@ export class GameEngine {
     }
 
     this.performRevive();
+  }
+
+  private performBlitzOvertime(): void {
+    this.blitzOvertimeUsed += 1;
+    this.adManager.track('revive_used', {
+      reason: 'time_up',
+      mode: this.mode,
+      overtimeIndex: this.blitzOvertimeUsed,
+      score: this.score,
+    });
+    this.blitzTimeLeft = AD_CONFIG.blitz.overtimeSeconds;
+    this.dangerTimer = 0;
+    this.dangerTickPulse = 0;
+    this.lastWarningBeepSec = 0;
+    this.flashColor = '#38BDF8';
+    this.flashAlpha = 0.45;
+    this.shakeVisualTimer = 0.18;
+    this.phase = 'playing';
+    this.adapter.playSound('revive');
+    this.adapter.vibrate('heavy');
+    this.persistRunSnapshot(false);
+    this.showToast(`⏱️ 加时成功！获得 +${AD_CONFIG.blitz.overtimeSeconds} 秒冲刺时间`);
   }
 
   private performRevive(): void {
@@ -1014,7 +1140,8 @@ export class GameEngine {
 
     this.adManager.track('game_over', {
       score: this.score,
-      bestScore: this.store.getData().bestScore,
+      bestScore: this.store.getData().bestScoreByMode[this.mode] ?? this.store.getData().bestScore,
+      mode: this.mode,
       revivesUsed: this.revivesUsed,
       maxLevel: this.maxLevelReached,
       watermelonsMerged: this.watermelonsMerged,
@@ -1067,6 +1194,7 @@ export class GameEngine {
     const result = this.store.incrementThemeAdProgress(themeId, theme.unlockAdsRequired);
     this.store.flush();
     if (result.unlocked) {
+      this.renderer.resetLayerCaches();
       this.adapter.playSound('unlock');
       this.adapter.vibrate('heavy');
       this.spawnConfetti(VIRTUAL_W * 0.5, 340, 32);
@@ -1092,6 +1220,7 @@ export class GameEngine {
     }
     this.store.unlockTheme(themeId);
     this.store.flush();
+    this.renderer.resetLayerCaches();
     this.adapter.playSound('unlock');
     this.adapter.vibrate('heavy');
     this.spawnConfetti(VIRTUAL_W * 0.5, 340, 30);
@@ -1101,8 +1230,8 @@ export class GameEngine {
   }
 
   private async handleShareScore(): Promise<void> {
-    const ok = await this.adapter.shareGame('元气大西瓜', this.score);
-    this.adManager.track('share_click', { score: this.score, shared: ok });
+    const ok = await this.adapter.shareGame('元气大西瓜', this.score, GAME_MODES[this.mode].label);
+    this.adManager.track('share_click', { score: this.score, mode: this.mode, shared: ok });
     if (this.adapter.platform === 'web') {
       if (ok) {
         this.showToast('📋 战绩文案已复制，快发给好友吧！');
@@ -1114,7 +1243,7 @@ export class GameEngine {
 
   private addScore(points: number): void {
     this.score += points;
-    if (this.store.updateBestScore(this.score)) {
+    if (this.store.updateBestScore(this.score, this.mode)) {
       this.isNewBest = true;
     }
   }
@@ -1146,6 +1275,9 @@ export class GameEngine {
     const snap: PersistedRunSnapshot = {
       version: 1,
       savedAt: Date.now(),
+      mode: this.mode,
+      blitzTimeLeft: Math.round(this.blitzTimeLeft * 10) / 10,
+      blitzOvertimeUsed: this.blitzOvertimeUsed,
       fruits: this.fruits.map((f) => ({
         level: f.level,
         isRainbow: f.isRainbow,
@@ -1197,9 +1329,13 @@ export class GameEngine {
       return body;
     });
 
+    this.mode = snap.mode ?? 'classic';
+    this.renderer.resetLayerCaches();
     this.score = snap.score;
     this.displayScore = snap.score;
-    this.isNewBest = snap.score > 0 && snap.score >= this.store.getData().bestScore;
+    const modeBest =
+      this.store.getData().bestScoreByMode[this.mode] ?? this.store.getData().bestScore;
+    this.isNewBest = snap.score > 0 && snap.score >= modeBest;
     this.maxLevelReached = snap.maxLevelReached;
     this.watermelonsMerged = snap.watermelonsMerged;
     this.runCoinsEarned = snap.runCoinsEarned;
@@ -1224,7 +1360,17 @@ export class GameEngine {
     this.reviveSweepTimer = 0;
     this.revivePreviewClearCount = 0;
     this.hitstopTimer = 0;
-    this.firstWatermelonBannerTimer = 0;
+    this.blitzTimeLeft =
+      this.mode === 'blitz'
+        ? snap.blitzTimeLeft > 0
+          ? snap.blitzTimeLeft
+          : GAME_MODES.blitz.blitzSeconds
+        : 0;
+    this.blitzOvertimeUsed = snap.blitzOvertimeUsed ?? 0;
+    this.reviveReason = 'overflow';
+    this.activeBannerTimer = 0;
+    this.activeBannerText = '';
+    this.bannerQueue = [];
     this.cancelReboundTimer = 0;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
@@ -1247,7 +1393,7 @@ export class GameEngine {
     }
 
     this.phase = 'playing';
-    this.showToast('📂 已恢复上次对局进度');
+    this.showToast(`📂 已恢复【${GAME_MODES[this.mode].label}】进度`);
   }
 
   private completeTutorial(): void {
@@ -1315,8 +1461,15 @@ export class GameEngine {
     if (this.dangerTickPulse > 0) {
       this.dangerTickPulse = Math.max(0, this.dangerTickPulse - dt);
     }
-    if (this.firstWatermelonBannerTimer > 0) {
-      this.firstWatermelonBannerTimer = Math.max(0, this.firstWatermelonBannerTimer - dt);
+    if (this.activeBannerTimer > 0) {
+      this.activeBannerTimer = Math.max(0, this.activeBannerTimer - dt);
+      if (this.activeBannerTimer === 0 && this.bannerQueue.length > 0) {
+        const nextBanner = this.bannerQueue.shift()!;
+        this.activeBannerText = nextBanner.text;
+        this.activeBannerAccent = nextBanner.accent;
+        this.activeBannerDuration = nextBanner.duration;
+        this.activeBannerTimer = nextBanner.duration;
+      }
     }
     if (this.rainbowActivateTimer > 0) {
       this.rainbowActivateTimer = Math.max(0, this.rainbowActivateTimer - dt);
@@ -1365,7 +1518,20 @@ export class GameEngine {
       if (this.comboTimer === 0) this.comboCount = 0;
     }
 
-    const merges = this.physics.step(this.fruits, dt);
+    if (this.mode === 'blitz' && this.blitzTimeLeft > 0) {
+      const prevSec = Math.ceil(this.blitzTimeLeft);
+      this.blitzTimeLeft = Math.max(0, this.blitzTimeLeft - dt);
+      const nextSec = Math.ceil(this.blitzTimeLeft);
+      if (this.blitzTimeLeft === 0) {
+        this.onBlitzTimeUp();
+        return;
+      }
+      if (nextSec < prevSec && nextSec >= 1 && nextSec <= 5) {
+        this.adapter.playSound('warning', Math.min(2, 5 - nextSec));
+      }
+    }
+
+    const merges = this.physics.step(this.fruits, dt, this.mode);
     if (merges.length > 0) {
       this.processMerges(merges);
     }
@@ -1436,6 +1602,7 @@ export class GameEngine {
 
       const gained = Math.round(targetDef.score * comboMul);
       this.addScore(gained);
+      const discovery = this.store.recordDiscovery(theme.id, m.targetLevel);
 
       this.spawnBurstParticles(clampedX, clampedY, targetDef.baseColor, targetDef.radius, 12 + m.targetLevel * 2);
       this.physics.applyRadialPush(this.fruits, clampedX, clampedY, targetDef.radius, 140 + m.targetLevel * 18);
@@ -1452,9 +1619,9 @@ export class GameEngine {
       );
 
       if (m.targetLevel === 10) {
-        // 首次/每次合成大西瓜（或太阳/梦幻蛋糕）庆祝奖励！
+        // 首次/每次合成大西瓜（或太阳/梦幻蛋糕/佛系豚王/胖橘招财王）庆祝奖励！
         if (this.watermelonsMerged === 0) {
-          this.firstWatermelonBannerTimer = 2.8;
+          this.enqueueBanner(`🏆 恭喜！本局首次合成【${targetDef.name}】！`, 'gold', 2.8);
         }
         this.store.addCoins(50);
         this.store.recordWatermelon();
@@ -1477,6 +1644,18 @@ export class GameEngine {
           this.adapter.vibrate('medium');
         } else if (m.targetLevel >= 2) {
           this.adapter.vibrate('light');
+        }
+      }
+
+      if (discovery.isNew && discovery.rewardCoins > 0) {
+        this.enqueueBanner(
+          `✨ 新图鉴解锁：【${targetDef.name}】 +${discovery.rewardCoins} 金币`,
+          'emerald',
+          2.4,
+        );
+        this.store.flush();
+        if (m.targetLevel < 10) {
+          this.adapter.playSound('coin');
         }
       }
     }
@@ -1533,13 +1712,37 @@ export class GameEngine {
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
     if (this.revivesUsed < AD_CONFIG.revive.maxPerRun) {
+      this.reviveReason = 'overflow';
       this.revivePreviewClearCount = this.getReviveClearCandidates().length;
       this.phase = 'revive_prompt';
       this.adapter.playSound('warning', 2);
       this.adapter.vibrate('heavy');
       this.adManager.track('revive_prompt_shown', {
+        reason: 'overflow',
+        mode: this.mode,
         score: this.score,
         revivesUsed: this.revivesUsed,
+      });
+    } else {
+      this.enterGameOver();
+    }
+  }
+
+  private onBlitzTimeUp(): void {
+    this.isDraggingDrop = false;
+    this.cancelDropHover = false;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
+    if (this.blitzOvertimeUsed < AD_CONFIG.blitz.maxOvertimePerRun) {
+      this.reviveReason = 'time_up';
+      this.phase = 'revive_prompt';
+      this.adapter.playSound('warning', 2);
+      this.adapter.vibrate('heavy');
+      this.adManager.track('revive_prompt_shown', {
+        reason: 'time_up',
+        mode: this.mode,
+        score: this.score,
+        overtimeUsed: this.blitzOvertimeUsed,
       });
     } else {
       this.enterGameOver();
@@ -1667,7 +1870,7 @@ export class GameEngine {
     s.themeId = save.activeTheme;
     s.score = this.score;
     s.displayScore = this.displayScore;
-    s.bestScore = save.bestScore;
+    s.bestScore = save.bestScoreByMode[this.mode] ?? save.bestScore;
     s.isNewBest = this.isNewBest;
     s.coins = save.coins;
     s.muted = save.muted;
@@ -1710,7 +1913,17 @@ export class GameEngine {
     s.shakeVisualTimer = this.shakeVisualTimer;
     s.flashAlpha = this.flashAlpha;
     s.flashColor = this.flashColor;
-    s.firstWatermelonBannerTimer = this.firstWatermelonBannerTimer;
+    s.mode = this.mode;
+    s.blitzTimeLeft = this.blitzTimeLeft;
+    s.blitzOvertimeUsed = this.blitzOvertimeUsed;
+    s.reviveReason = this.reviveReason;
+    s.bannerText = this.activeBannerText;
+    s.bannerAccent = this.activeBannerAccent;
+    s.bannerTimer = this.activeBannerTimer;
+    s.bannerDuration = this.activeBannerDuration;
+    s.resumeSnapshotMode = this.pendingResumeSnapshot?.mode ?? 'classic';
+    s.shopPage = this.shopPage;
+    s.discoveredByTheme = save.discoveredByTheme;
     s.adLoading = this.adManager.isLoadingAd();
     s.tutorialStep = this.tutorialStep;
     s.tutorialHighlightProp = this.getTutorialHighlightProp();

@@ -85,7 +85,7 @@ export interface IPlatformAdapter {
   playSound(name: SoundEffectName, pitchStep?: number): void;
   setMuted(muted: boolean): void;
   isMuted(): boolean;
-  shareGame(title: string, score: number): Promise<boolean>;
+  shareGame(title: string, score: number, modeLabel?: string): Promise<boolean>;
   showRewardedVideoRaw(scene: RewardedAdScene, rewardDesc: string): Promise<RewardedAdResult>;
   showBannerRaw(): void;
   hideBannerRaw(): void;

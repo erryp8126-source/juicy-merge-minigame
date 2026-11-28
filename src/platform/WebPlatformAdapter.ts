@@ -207,8 +207,10 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     return this.synth.isMuted();
   }
 
-  public async shareGame(title: string, score: number): Promise<boolean> {
-    const shareText = `${title}：我在本局合成获得了 ${score} 分！快来挑战吧！`;
+  public async shareGame(title: string, score: number, modeLabel?: string): Promise<boolean> {
+    const shareText = modeLabel
+      ? `${title}：我在【${modeLabel}】中砍下 ${score} 分！快来挑战吧！`
+      : `${title}：我在本局合成获得了 ${score} 分！快来挑战吧！`;
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(shareText);

@@ -6,6 +6,7 @@ import type { WebAdOverlayBridge } from '../platform/WebPlatformAdapter';
 
 const SCENE_TITLES: Record<RewardedAdScene, string> = {
   revive: '失败复活续命',
+  blitz_overtime: '90秒冲刺加时 +20秒',
   prop_hammer: '领取道具：小锤子',
   prop_rainbow: '领取道具：万能彩球',
   prop_shake: '领取道具：摇一摇',

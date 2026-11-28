@@ -5,6 +5,8 @@ import {
   DANGER_LIMIT_SEC,
   DANGER_Y,
   DROPPER_Y,
+  GAME_MODES,
+  GAME_MODE_LIST,
   JAR_RECT,
   VIRTUAL_H,
   VIRTUAL_W,
@@ -41,6 +43,34 @@ const PLANET_STARS: ReadonlyArray<{ x: number; y: number; r: number; phase: numb
     phase: i * 1.7,
   }),
 );
+
+const CAPYBARA_STEAM: ReadonlyArray<{
+  x: number;
+  y: number;
+  r: number;
+  speed: number;
+  phase: number;
+}> = Array.from({ length: 12 }, (_, i) => ({
+  x: 24 + ((i * 37) % (VIRTUAL_W - 48)),
+  y: ((i * 67) % VIRTUAL_H),
+  r: 18 + (i % 4) * 11,
+  speed: 14 + (i % 3) * 6,
+  phase: i * 1.35,
+}));
+
+const CATS_SPARKS: ReadonlyArray<{
+  x: number;
+  y: number;
+  r: number;
+  phase: number;
+  isGold: boolean;
+}> = Array.from({ length: 16 }, (_, i) => ({
+  x: 18 + ((i * 83 + 19) % (VIRTUAL_W - 36)),
+  y: 26 + ((i * 127 + 31) % (VIRTUAL_H - 90)),
+  r: 3.2 + (i % 3) * 1.4,
+  phase: i * 1.4,
+  isGold: i % 3 !== 1,
+}));
 
 const COOKIE_CHIPS: ReadonlyArray<readonly [number, number]> = [
   [-0.35, -0.2],
@@ -129,6 +159,17 @@ export class GameRenderer {
     return this.buttons;
   }
 
+  public resetLayerCaches(): void {
+    this.bgGradTheme = null;
+    this.bgGradHeight = -1;
+    this.bgGradValue = null;
+    this.jarBackTheme = null;
+    this.jarBackCanvas = null;
+    this.evoTheme = null;
+    this.evoMaxLevel = -1;
+    this.evoCanvas = null;
+  }
+
   public computeTransform(
     viewWidth: number,
     viewHeight: number,
@@ -197,9 +238,9 @@ export class GameRenderer {
     this.drawParticlesAndTexts(ctx, state);
     ctx.restore();
 
-    // 6. 首次合成大西瓜祝贺横幅
-    if (state.firstWatermelonBannerTimer > 0 && state.phase === 'playing') {
-      this.drawFirstWatermelonBanner(ctx, theme, state.firstWatermelonBannerTimer);
+    // 6. 首次合成大西瓜 / 新图鉴解锁排队祝贺横幅
+    if (state.bannerTimer > 0 && state.bannerText && state.phase === 'playing') {
+      this.drawCelebrationBanner(ctx, state);
     }
 
     // 7. 合成进化链预览条（离屏底图 + 当前投放/最高阶高亮）
@@ -324,6 +365,43 @@ export class GameRenderer {
       return;
     }
 
+    if (theme.id === 'capybara') {
+      ctx.fillStyle = '#FFFBEB';
+      for (let i = 0; i < CAPYBARA_STEAM.length; i++) {
+        const st = CAPYBARA_STEAM[i];
+        const rawY = st.y - elapsed * st.speed;
+        const y = ((rawY % VIRTUAL_H) + VIRTUAL_H) % VIRTUAL_H;
+        const x = st.x + Math.sin(elapsed * 1.1 + st.phase) * 10;
+        ctx.globalAlpha = 0.14 + 0.12 * (0.5 + 0.5 * Math.sin(elapsed * 1.8 + st.phase));
+        ctx.beginPath();
+        ctx.arc(x, y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
+
+    if (theme.id === 'cats') {
+      ctx.fillStyle = '#FDE68A';
+      for (let i = 0; i < CATS_SPARKS.length; i++) {
+        const sp = CATS_SPARKS[i];
+        if (!sp.isGold) continue;
+        ctx.globalAlpha = 0.24 + 0.45 * (0.5 + 0.5 * Math.sin(elapsed * 2.2 + sp.phase));
+        this.drawStarPath(ctx, sp.x, sp.y, 4, sp.r, sp.r * 0.42);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#FCA5A5';
+      for (let i = 0; i < CATS_SPARKS.length; i++) {
+        const sp = CATS_SPARKS[i];
+        if (sp.isGold) continue;
+        ctx.globalAlpha = 0.2 + 0.38 * (0.5 + 0.5 * Math.sin(elapsed * 2.4 + sp.phase));
+        this.drawStarPath(ctx, sp.x, sp.y, 4, sp.r, sp.r * 0.42);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
+
     ctx.fillStyle =
       theme.id === 'dessert' ? 'rgba(255, 255, 255, 0.32)' : 'rgba(255, 255, 255, 0.28)';
     for (let idx = 0; idx < AMBIENT_SPOTS.length; idx++) {
@@ -338,103 +416,156 @@ export class GameRenderer {
   private drawTopHud(ctx: CanvasRenderingContext2D, theme: ThemeDef, state: GameRenderState): void {
     const isInteractive = state.phase === 'playing';
 
-    // 分数卡
+    // 分数卡（紧凑高度 y=8..54，给下方 3 模式切换留足空间）
     this.drawCard(
       ctx,
       18,
-      16,
+      8,
       138,
-      54,
-      16,
+      46,
+      14,
       theme.hudCardBg,
       theme.isDark ? '#434C8A' : 'rgba(230, 159, 82, 0.35)',
     );
     ctx.fillStyle = theme.hudSubText;
-    ctx.font = `600 11px ${FONT_FAMILY}`;
+    ctx.font = `600 10.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('得分', 30, 23);
+    ctx.fillText('得分', 30, 14);
 
     ctx.fillStyle = theme.hudText;
-    ctx.font = `800 22px ${FONT_FAMILY}`;
-    ctx.fillText(String(Math.floor(state.displayScore)), 30, 39);
+    ctx.font = `800 20px ${FONT_FAMILY}`;
+    ctx.fillText(String(Math.floor(state.displayScore)), 30, 29);
 
     ctx.fillStyle = theme.hudSubText;
     ctx.font = `600 10px ${FONT_FAMILY}`;
     ctx.textAlign = 'right';
-    ctx.fillText(`最高 ${state.bestScore}`, 146, 24);
+    ctx.fillText(`最高 ${state.bestScore}`, 146, 15);
 
     // 金币徽章
     this.drawCard(
       ctx,
       164,
-      24,
+      13,
       86,
-      38,
-      19,
+      36,
+      18,
       theme.hudCardBg,
       theme.isDark ? '#545DA6' : 'rgba(245, 158, 11, 0.4)',
     );
     ctx.fillStyle = '#F59E0B';
     ctx.beginPath();
-    ctx.arc(182, 43, 10, 0, Math.PI * 2);
+    ctx.arc(182, 31, 9.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#FEF3C7';
-    ctx.font = `800 11px ${FONT_FAMILY}`;
+    ctx.font = `800 10.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('¥', 182, 43.5);
+    ctx.fillText('¥', 182, 31.5);
 
     ctx.fillStyle = theme.hudText;
-    ctx.font = `800 14px ${FONT_FAMILY}`;
+    ctx.font = `800 13.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'left';
-    ctx.fillText(String(state.coins), 198, 44);
+    ctx.fillText(String(state.coins), 198, 32);
 
     // 皮肤商店按钮
     const skinX = 256;
-    const skinY = 24;
-    this.drawPillButton(ctx, skinX, skinY, 64, 38, theme.accentPrimary, '#FFFFFF', '🎨皮肤', 12);
-    if (isInteractive) this.registerButton('hud_skin', skinX, skinY, 64, 38);
+    const skinY = 13;
+    this.drawPillButton(ctx, skinX, skinY, 64, 36, theme.accentPrimary, '#FFFFFF', '🎨皮肤', 12);
+    if (isInteractive) this.registerButton('hud_skin', skinX, skinY, 64, 36);
 
     // 声音开关
     const muteX = 326;
-    const muteY = 24;
+    const muteY = 13;
     this.drawCard(
       ctx,
       muteX,
       muteY,
       36,
-      38,
-      12,
+      36,
+      11,
       theme.hudCardBg,
       theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.35)',
     );
     ctx.fillStyle = theme.hudText;
-    ctx.font = `16px ${FONT_FAMILY}`;
+    ctx.font = `15.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(state.muted ? '🔇' : '🔊', muteX + 18, muteY + 19.5);
-    if (isInteractive) this.registerButton('hud_mute', muteX, muteY, 36, 38);
+    ctx.fillText(state.muted ? '🔇' : '🔊', muteX + 18, muteY + 18.5);
+    if (isInteractive) this.registerButton('hud_mute', muteX, muteY, 36, 36);
 
     // 重开按钮
     const restartX = 368;
-    const restartY = 24;
+    const restartY = 13;
     this.drawCard(
       ctx,
       restartX,
       restartY,
       36,
-      38,
-      12,
+      36,
+      11,
       theme.hudCardBg,
       theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.35)',
     );
     ctx.fillStyle = theme.hudText;
-    ctx.font = `16px ${FONT_FAMILY}`;
+    ctx.font = `15.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('🔄', restartX + 18, restartY + 19.5);
-    if (isInteractive) this.registerButton('hud_restart', restartX, restartY, 36, 38);
+    ctx.fillText('🔄', restartX + 18, restartY + 18.5);
+    if (isInteractive) this.registerButton('hud_restart', restartX, restartY, 36, 36);
+
+    // 紧贴顶栏下方的 3 种玩法模式切换胶囊（y=58..82）
+    this.drawModeTabs(ctx, theme, state);
+  }
+
+  private drawModeTabs(
+    ctx: CanvasRenderingContext2D,
+    theme: ThemeDef,
+    state: GameRenderState,
+  ): void {
+    const isInteractive = state.phase === 'playing';
+    const py = 58;
+    const ph = 24;
+    const pw = 122;
+
+    for (let i = 0; i < GAME_MODE_LIST.length; i++) {
+      const modeId = GAME_MODE_LIST[i];
+      const def = GAME_MODES[modeId];
+      const px = 18 + i * 131;
+      const isActive = state.mode === modeId;
+
+      if (isActive) {
+        this.drawRoundRect(ctx, px, py, pw, ph, 12);
+        ctx.fillStyle = theme.accentPrimary;
+        ctx.fill();
+        this.drawRoundRect(ctx, px + 4, py + 2, pw - 8, ph * 0.4, 8);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 11px ${FONT_FAMILY}`;
+      } else {
+        this.drawCard(
+          ctx,
+          px,
+          py,
+          pw,
+          ph,
+          12,
+          theme.hudCardBg,
+          theme.isDark ? '#434C8A' : 'rgba(230, 159, 82, 0.3)',
+        );
+        ctx.fillStyle = theme.hudSubText;
+        ctx.font = `700 11px ${FONT_FAMILY}`;
+      }
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(def.shortLabel, px + pw * 0.5, py + ph * 0.5 + 0.5);
+
+      if (isInteractive) {
+        this.registerButton(`mode_${modeId}`, px, py, pw, ph);
+      }
+    }
   }
 
   private drawDropperZone(
@@ -442,31 +573,31 @@ export class GameRenderer {
     theme: ThemeDef,
     state: GameRenderState,
   ): void {
-    // 顶部独立信息栏（y=74..108），与下方 y=136 投放轨完全分离，拖动到边缘零遮挡
+    // 顶部独立信息栏（y=86..114），与下方 y=140 投放轨完全分离，拖动到边缘零遮挡
     this.drawCard(
       ctx,
       26,
-      74,
-      112,
-      34,
-      17,
+      86,
+      108,
+      28,
+      14,
       theme.hudCardBg,
       theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.32)',
     );
     ctx.fillStyle = theme.hudSubText;
-    ctx.font = `700 11px ${FONT_FAMILY}`;
+    ctx.font = `700 10.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText('下一个', 38, 91.5);
+    ctx.fillText('下一个', 36, 100.5);
 
     const nextDef = theme.items[state.nextLevel];
     this.drawItemGraphic(
       ctx,
       theme.id,
       nextDef,
-      108,
-      91,
-      Math.min(12.5, nextDef.radius * 0.56),
+      106,
+      100,
+      Math.min(11, nextDef.radius * 0.5),
       0,
       false,
       false,
@@ -475,62 +606,110 @@ export class GameRenderer {
       state.elapsed,
     );
 
-    // 右侧：取消投放警告 / 连击 / 安全护盾 / 操作提示胶囊
+    // 右侧：取消投放警告 / 90s倒计时 / 连击 / 安全护盾 / 操作提示胶囊
     if (state.cancelDropHover) {
       const warnPulse = 1 + Math.sin(state.elapsed * 14) * 0.035;
       ctx.save();
-      ctx.translate(272, 91);
+      ctx.translate(268, 100);
       ctx.scale(warnPulse, warnPulse);
-      this.drawCard(ctx, -124, -19, 248, 38, 19, 'rgba(220, 38, 38, 0.96)', '#FDE047');
+      this.drawCard(ctx, -126, -16, 252, 32, 16, 'rgba(220, 38, 38, 0.96)', '#FDE047');
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `800 13px ${FONT_FAMILY}`;
+      ctx.font = `800 12.5px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('⬆️ 松手取消投放（不掉落）', 0, 0.5);
       ctx.restore();
-    } else if (state.reviveSafeTimer > 0) {
-      this.drawCard(ctx, 250, 74, 144, 34, 17, 'rgba(16, 185, 129, 0.94)', '#A7F3D0');
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `800 12px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`🛡️ 复活保护 ${state.reviveSafeTimer.toFixed(1)}s`, 322, 91.5);
-    } else if (state.comboCount >= 2 && state.comboTimer > 0) {
-      const pulse = 1 + Math.sin(state.elapsed * 16) * 0.04;
-      ctx.save();
-      ctx.translate(322, 91);
-      ctx.scale(pulse, pulse);
-      this.drawCard(ctx, -72, -17, 144, 34, 17, 'rgba(255, 107, 53, 0.95)', '#FDE68A');
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `800 12px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const mul = Math.min(2, 1 + (state.comboCount - 1) * 0.15).toFixed(2);
-      ctx.fillText(`🔥 ${state.comboCount}连击  x${mul}`, 0, 0.5);
-      ctx.restore();
-    } else if (state.currentIsRainbow && state.canDrop) {
-      this.drawCard(ctx, 232, 74, 162, 34, 17, 'rgba(147, 51, 234, 0.94)', '#E9D5FF');
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `800 11.5px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('🌈 万能彩球 · 碰谁升一级', 313, 91.5);
     } else {
-      this.drawCard(
-        ctx,
-        250,
-        74,
-        144,
-        34,
-        17,
-        theme.hudCardBg,
-        theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.28)',
-      );
-      ctx.fillStyle = theme.hudSubText;
-      ctx.font = `600 11px ${FONT_FAMILY}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('容器内滑动 · 上滑取消', 322, 91.5);
+      if (state.mode === 'blitz') {
+        const isUrgent = state.blitzTimeLeft < 15;
+        if (isUrgent) {
+          const tPulse = 1 + Math.sin(state.elapsed * 14) * 0.045;
+          ctx.save();
+          ctx.translate(187, 100);
+          ctx.scale(tPulse, tPulse);
+          this.drawCard(ctx, -47, -14, 94, 28, 14, 'rgba(220, 38, 38, 0.96)', '#FDE047');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = `800 12px ${FONT_FAMILY}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`⏱️ ${state.blitzTimeLeft.toFixed(1)}s`, 0, 0.5);
+          ctx.restore();
+        } else {
+          const totalSec = Math.max(0, Math.ceil(state.blitzTimeLeft));
+          const mm = Math.floor(totalSec / 60);
+          const ss = String(totalSec % 60).padStart(2, '0');
+          this.drawCard(
+            ctx,
+            140,
+            86,
+            94,
+            28,
+            14,
+            theme.isDark ? '#312E81' : '#FFFBEB',
+            theme.accentPrimary,
+          );
+          ctx.fillStyle = theme.hudText;
+          ctx.font = `800 12px ${FONT_FAMILY}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`⏱️ 0${mm}:${ss}`, 187, 100.5);
+        }
+      }
+
+      const rightX = state.mode === 'blitz' ? 240 : 240;
+      const rightW = 154;
+      const rightCenterX = rightX + rightW * 0.5;
+
+      if (state.reviveSafeTimer > 0) {
+        this.drawCard(ctx, rightX, 86, rightW, 28, 14, 'rgba(16, 185, 129, 0.94)', '#A7F3D0');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 11.5px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`🛡️ 复活保护 ${state.reviveSafeTimer.toFixed(1)}s`, rightCenterX, 100.5);
+      } else if (state.comboCount >= 2 && state.comboTimer > 0) {
+        const pulse = 1 + Math.sin(state.elapsed * 16) * 0.04;
+        ctx.save();
+        ctx.translate(rightCenterX, 100);
+        ctx.scale(pulse, pulse);
+        this.drawCard(ctx, -rightW * 0.5, -14, rightW, 28, 14, 'rgba(255, 107, 53, 0.95)', '#FDE68A');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 11.5px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const mul = Math.min(2, 1 + (state.comboCount - 1) * 0.15).toFixed(2);
+        ctx.fillText(`🔥 ${state.comboCount}连击  x${mul}`, 0, 0.5);
+        ctx.restore();
+      } else if (state.currentIsRainbow && state.canDrop) {
+        this.drawCard(ctx, rightX, 86, rightW, 28, 14, 'rgba(147, 51, 234, 0.94)', '#E9D5FF');
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 11px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🌈 万能 · 碰谁升一级', rightCenterX, 100.5);
+      } else {
+        this.drawCard(
+          ctx,
+          rightX,
+          86,
+          rightW,
+          28,
+          14,
+          theme.hudCardBg,
+          theme.isDark ? '#434C8A' : 'rgba(230,159,82,0.28)',
+        );
+        ctx.fillStyle = theme.hudSubText;
+        ctx.font = `600 10.5px ${FONT_FAMILY}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const hintLabel =
+          state.mode === 'blitz'
+            ? '极速连投 · 90s冲分'
+            : state.mode === 'bouncy'
+              ? '🏀 弹跳物理 · 趣味反弹'
+              : '容器内滑动 · 上滑取消';
+        ctx.fillText(hintLabel, rightCenterX, 100.5);
+      }
     }
 
     // 待投放水果（支持取消区缩隐变色 + 松手 ~160ms 弹性回弹动画）
@@ -1087,10 +1266,13 @@ export class GameRenderer {
     r: number,
     angle: number,
   ): void {
-    // 太阳光晕（旋转对称，直接烘培进离屏底图）
-    if (def.pattern === 'sun') {
+    // 太阳与10级王者外圈光晕（旋转对称，直接烘培进离屏底图）
+    if (def.pattern === 'sun' || def.pattern === 'capy_king' || def.pattern === 'cat_king') {
       const flare = ctx.createRadialGradient(0, 0, r * 0.75, 0, 0, r * 1.18);
-      flare.addColorStop(0, 'rgba(255, 224, 102, 0.55)');
+      flare.addColorStop(
+        0,
+        def.pattern === 'sun' ? 'rgba(255, 224, 102, 0.55)' : 'rgba(250, 204, 21, 0.4)',
+      );
       flare.addColorStop(1, 'rgba(255, 145, 0, 0)');
       ctx.fillStyle = flare;
       ctx.beginPath();
@@ -1145,18 +1327,154 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // 顶部可爱小绿叶（水果主题）
+    // 顶部可爱小绿叶（水果/小橘子主题）
     if (
       def.pattern === 'cherry' ||
       def.pattern === 'orange' ||
       def.pattern === 'tomato' ||
       def.pattern === 'peach' ||
-      def.pattern === 'pineapple'
+      def.pattern === 'pineapple' ||
+      def.pattern === 'yuzu'
     ) {
       ctx.fillStyle = def.accentColor;
       ctx.beginPath();
       ctx.ellipse(r * 0.12, -r * 0.88, r * 0.24, r * 0.11, -0.45, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 铃铛顶部圆环
+    if (def.pattern === 'cat_bell') {
+      ctx.strokeStyle = def.darkColor;
+      ctx.lineWidth = Math.max(2, r * 0.14);
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.96, r * 0.16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#FEF08A';
+      ctx.lineWidth = Math.max(1, r * 0.07);
+      ctx.beginPath();
+      ctx.arc(0, -r * 0.96, r * 0.16, Math.PI, Math.PI * 1.85);
+      ctx.stroke();
+    }
+
+    // 卡皮巴拉小圆耳 + 头顶温泉装饰（均控制在 1.25r 内防止离屏图集裁切）
+    if (
+      def.pattern === 'capy_baby' ||
+      def.pattern === 'capy_towel' ||
+      def.pattern === 'capy_yuzu' ||
+      def.pattern === 'capy_leaf' ||
+      def.pattern === 'capy_king'
+    ) {
+      for (let i = 0; i < EYE_SIGNS.length; i++) {
+        const sign = EYE_SIGNS[i];
+        const ex = sign * r * 0.62;
+        const ey = -r * 0.72;
+        ctx.fillStyle = def.darkColor;
+        ctx.beginPath();
+        ctx.arc(ex, ey, r * 0.21, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = def.lightColor;
+        ctx.beginPath();
+        ctx.arc(ex, ey + r * 0.02, r * 0.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (def.pattern === 'capy_towel') {
+        this.drawRoundRect(ctx, -r * 0.34, -r * 1.04, r * 0.68, r * 0.22, r * 0.08);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1.2, r * 0.04);
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.stroke();
+      } else if (def.pattern === 'capy_yuzu') {
+        ctx.fillStyle = '#FB923C';
+        ctx.beginPath();
+        ctx.arc(0, -r * 1.0, r * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#C2410C';
+        ctx.lineWidth = Math.max(1, r * 0.035);
+        ctx.stroke();
+        ctx.fillStyle = '#65A30D';
+        ctx.beginPath();
+        ctx.ellipse(r * 0.08, -r * 1.18, r * 0.12, r * 0.06, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (def.pattern === 'capy_leaf') {
+        ctx.fillStyle = '#65A30D';
+        ctx.beginPath();
+        ctx.ellipse(0, -r * 0.96, r * 0.48, r * 0.14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#3F6212';
+        ctx.lineWidth = Math.max(1.2, r * 0.04);
+        ctx.stroke();
+      } else if (def.pattern === 'capy_king') {
+        // 头顶小橘子 + 迷你金皇冠
+        ctx.fillStyle = '#FB923C';
+        ctx.beginPath();
+        ctx.arc(-r * 0.22, -r * 0.99, r * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.04, -r * 0.92);
+        ctx.lineTo(-r * 0.02, -r * 1.16);
+        ctx.lineTo(r * 0.12, -r * 1.04);
+        ctx.lineTo(r * 0.22, -r * 1.2);
+        ctx.lineTo(r * 0.34, -r * 1.04);
+        ctx.lineTo(r * 0.46, -r * 1.16);
+        ctx.lineTo(r * 0.44, -r * 0.92);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#B45309';
+        ctx.lineWidth = Math.max(1.2, r * 0.035);
+        ctx.stroke();
+      }
+    }
+
+    // 招财喵星人尖猫耳 + 喵王小金冠
+    if (
+      def.pattern === 'cat_kitten' ||
+      def.pattern === 'cat_cow' ||
+      def.pattern === 'cat_calico' ||
+      def.pattern === 'cat_ragdoll' ||
+      def.pattern === 'cat_tabby' ||
+      def.pattern === 'cat_lucky' ||
+      def.pattern === 'cat_king'
+    ) {
+      for (let i = 0; i < EYE_SIGNS.length; i++) {
+        const sign = EYE_SIGNS[i];
+        let outerFill = def.baseColor;
+        if (def.pattern === 'cat_cow' && sign < 0) outerFill = '#334155';
+        else if (def.pattern === 'cat_calico') {
+          outerFill = sign < 0 ? '#F97316' : '#334155';
+        } else if (def.pattern === 'cat_ragdoll') {
+          outerFill = def.accentColor;
+        }
+        ctx.fillStyle = outerFill;
+        ctx.beginPath();
+        ctx.moveTo(sign * r * 0.76, -r * 0.5);
+        ctx.lineTo(sign * r * 0.56, -r * 1.08);
+        ctx.lineTo(sign * r * 0.26, -r * 0.84);
+        ctx.closePath();
+        ctx.fill();
+        ctx.lineWidth = Math.max(1.2, r * 0.04);
+        ctx.strokeStyle = def.darkColor;
+        ctx.stroke();
+
+        ctx.fillStyle = '#FDA4AF';
+        ctx.beginPath();
+        ctx.moveTo(sign * r * 0.66, -r * 0.62);
+        ctx.lineTo(sign * r * 0.54, -r * 0.96);
+        ctx.lineTo(sign * r * 0.36, -r * 0.8);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      if (def.pattern === 'cat_king') {
+        this.drawRoundRect(ctx, -r * 0.16, -r * 1.08, r * 0.32, r * 0.22, r * 0.09);
+        ctx.fillStyle = '#FACC15';
+        ctx.fill();
+        ctx.lineWidth = Math.max(1.2, r * 0.035);
+        ctx.strokeStyle = '#B45309';
+        ctx.stroke();
+      }
     }
 
     if (hasRot) {
@@ -1198,7 +1516,7 @@ export class GameRenderer {
 
     // 俏皮矢量表情（始终保持正向不随球体倒立）
     if (showFace && r >= 14) {
-      this.drawKawaiiFace(ctx, r, isBlinking, isHappy, isDanger);
+      this.drawKawaiiFace(ctx, r, themeId, def.pattern, isBlinking, isHappy, isDanger);
     }
 
     ctx.restore();
@@ -1372,6 +1690,191 @@ export class GameRenderer {
         ctx.fill();
         break;
       }
+      case 'yuzu': {
+        ctx.fillStyle = 'rgba(254, 215, 170, 0.55)';
+        for (let i = 0; i < 6; i++) {
+          const a = (i * Math.PI) / 3;
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * r * 0.52, Math.sin(a) * r * 0.48, r * 0.055, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'duck': {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.48, r * 0.68, r * 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = def.darkColor;
+        ctx.lineWidth = Math.max(1.4, r * 0.045);
+        ctx.beginPath();
+        ctx.arc(-r * 0.65, r * 0.12, r * 0.28, -0.5, 1.3);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(r * 0.65, r * 0.12, r * 0.28, Math.PI - 1.3, Math.PI + 0.5);
+        ctx.stroke();
+        ctx.fillStyle = def.accentColor;
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.14, r * 0.18, r * 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'capy_baby':
+      case 'capy_towel':
+      case 'capy_yuzu':
+      case 'capy_leaf':
+      case 'capy_king': {
+        // 暖色系小肚子/口鼻软毛质感 + 额头呆毛
+        ctx.fillStyle = 'rgba(255, 244, 224, 0.52)';
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.5, r * 0.72, r * 0.44, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = def.darkColor;
+        ctx.lineWidth = Math.max(1.2, r * 0.04);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.08, -r * 0.78);
+        ctx.quadraticCurveTo(-r * 0.02, -r * 0.64, -r * 0.14, -r * 0.58);
+        ctx.moveTo(r * 0.06, -r * 0.76);
+        ctx.quadraticCurveTo(r * 0.12, -r * 0.64, r * 0.02, -r * 0.56);
+        ctx.stroke();
+
+        if (def.pattern === 'capy_king') {
+          // 佛系豚王暖泉水波纹底座 + 金色挂牌
+          ctx.fillStyle = 'rgba(103, 232, 249, 0.36)';
+          ctx.fillRect(-r, r * 0.58, r * 2, r * 0.44);
+          ctx.strokeStyle = '#BAE6FD';
+          ctx.lineWidth = Math.max(1.4, r * 0.035);
+          ctx.beginPath();
+          ctx.moveTo(-r * 0.9, r * 0.58);
+          ctx.quadraticCurveTo(-r * 0.45, r * 0.5, 0, r * 0.58);
+          ctx.quadraticCurveTo(r * 0.45, r * 0.66, r * 0.9, r * 0.58);
+          ctx.stroke();
+
+          ctx.fillStyle = '#EF4444';
+          ctx.fillRect(-r * 0.85, r * 0.46, r * 1.7, r * 0.12);
+          ctx.fillStyle = '#FACC15';
+          ctx.beginPath();
+          ctx.arc(0, r * 0.54, r * 0.14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+      case 'cat_bell': {
+        ctx.fillStyle = def.accentColor;
+        ctx.fillRect(-r, -r * 0.56, r * 2, r * 0.18);
+        ctx.fillStyle = '#78350F';
+        ctx.beginPath();
+        ctx.arc(0, r * 0.36, r * 0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(-r * 0.05, r * 0.36, r * 0.1, r * 0.46);
+        break;
+      }
+      case 'cat_kitten': {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.52, r * 0.62, r * 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'cat_cow': {
+        ctx.fillStyle = def.accentColor;
+        ctx.beginPath();
+        ctx.ellipse(-r * 0.46, -r * 0.48, r * 0.46, r * 0.34, -0.35, 0, Math.PI * 2);
+        ctx.ellipse(r * 0.52, r * 0.36, r * 0.42, r * 0.32, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'cat_calico': {
+        ctx.fillStyle = '#F97316';
+        ctx.beginPath();
+        ctx.ellipse(-r * 0.5, -r * 0.44, r * 0.44, r * 0.36, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#334155';
+        ctx.beginPath();
+        ctx.ellipse(r * 0.52, -r * 0.36, r * 0.38, r * 0.34, 0.35, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'cat_ragdoll': {
+        ctx.fillStyle = def.accentColor;
+        ctx.beginPath();
+        ctx.ellipse(0, -r * 0.1, r * 0.72, r * 0.52, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 253, 248, 0.88)';
+        ctx.beginPath();
+        ctx.moveTo(0, -r * 0.34);
+        ctx.lineTo(-r * 0.34, r * 0.32);
+        ctx.lineTo(r * 0.34, r * 0.32);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'cat_tabby': {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.56, r * 0.66, r * 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = def.accentColor;
+        ctx.lineWidth = Math.max(1.8, r * 0.065);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.22, -r * 0.74);
+        ctx.lineTo(-r * 0.14, -r * 0.5);
+        ctx.moveTo(0, -r * 0.78);
+        ctx.lineTo(0, -r * 0.48);
+        ctx.moveTo(r * 0.22, -r * 0.74);
+        ctx.lineTo(r * 0.14, -r * 0.5);
+        ctx.moveTo(-r * 0.88, -r * 0.06);
+        ctx.lineTo(-r * 0.58, -r * 0.02);
+        ctx.moveTo(-r * 0.88, r * 0.12);
+        ctx.lineTo(-r * 0.58, r * 0.12);
+        ctx.moveTo(r * 0.88, -r * 0.06);
+        ctx.lineTo(r * 0.58, -r * 0.02);
+        ctx.moveTo(r * 0.88, r * 0.12);
+        ctx.lineTo(r * 0.58, r * 0.12);
+        ctx.stroke();
+        break;
+      }
+      case 'cat_lucky': {
+        ctx.fillStyle = def.accentColor;
+        ctx.fillRect(-r, r * 0.5, r * 2, r * 0.16);
+        ctx.fillStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.arc(0, r * 0.64, r * 0.14, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#B45309';
+        ctx.lineWidth = Math.max(1, r * 0.035);
+        ctx.stroke();
+        break;
+      }
+      case 'cat_king': {
+        ctx.fillStyle = 'rgba(255, 251, 235, 0.72)';
+        ctx.beginPath();
+        ctx.ellipse(0, r * 0.54, r * 0.68, r * 0.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#B45309';
+        ctx.lineWidth = Math.max(2, r * 0.06);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.2, -r * 0.74);
+        ctx.lineTo(-r * 0.14, -r * 0.5);
+        ctx.moveTo(0, -r * 0.78);
+        ctx.lineTo(0, -r * 0.48);
+        ctx.moveTo(r * 0.2, -r * 0.74);
+        ctx.lineTo(r * 0.14, -r * 0.5);
+        ctx.stroke();
+        ctx.fillStyle = '#DC2626';
+        ctx.fillRect(-r, r * 0.48, r * 2, r * 0.15);
+        this.drawRoundRect(ctx, -r * 0.14, r * 0.56, r * 0.28, r * 0.34, r * 0.08);
+        ctx.fillStyle = '#FACC15';
+        ctx.fill();
+        ctx.strokeStyle = '#B45309';
+        ctx.lineWidth = Math.max(1.2, r * 0.03);
+        ctx.stroke();
+        break;
+      }
       default:
         break;
     }
@@ -1380,6 +1883,8 @@ export class GameRenderer {
   private drawKawaiiFace(
     ctx: CanvasRenderingContext2D,
     r: number,
+    themeId: ThemeId,
+    pattern: ItemTierDef['pattern'],
     isBlinking: boolean,
     isHappy: boolean,
     isDanger: boolean,
@@ -1400,6 +1905,37 @@ export class GameRenderer {
     ctx.lineWidth = Math.max(1.4, r * 0.045);
     ctx.lineCap = 'round';
 
+    if (themeId === 'capybara' && pattern.startsWith('capy_') && !isDanger) {
+      // 卡皮巴拉经典佛系眯眯眼 + 憨厚小圆鼻
+      ctx.lineWidth = Math.max(1.6, r * 0.052);
+      for (let i = 0; i < EYE_SIGNS.length; i++) {
+        const sign = EYE_SIGNS[i];
+        ctx.beginPath();
+        if (isHappy) {
+          ctx.arc(sign * eyeOffsetX, eyeY + eyeR * 0.3, eyeR * 1.05, Math.PI * 1.15, Math.PI * 1.85);
+        } else {
+          ctx.moveTo(sign * eyeOffsetX - eyeR * 1.05, eyeY);
+          ctx.lineTo(sign * eyeOffsetX + eyeR * 1.05, eyeY);
+        }
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(92, 58, 33, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(0, eyeY + r * 0.18, r * 0.16, r * 0.11, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#2B1810';
+      ctx.lineWidth = Math.max(1.3, r * 0.042);
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.05, eyeY + r * 0.13);
+      ctx.lineTo(0, eyeY + r * 0.18);
+      ctx.lineTo(r * 0.05, eyeY + r * 0.13);
+      ctx.moveTo(0, eyeY + r * 0.18);
+      ctx.lineTo(0, eyeY + r * 0.24);
+      ctx.stroke();
+      return;
+    }
+
     if (isHappy) {
       for (let i = 0; i < EYE_SIGNS.length; i++) {
         const sign = EYE_SIGNS[i];
@@ -1407,9 +1943,6 @@ export class GameRenderer {
         ctx.arc(sign * eyeOffsetX, eyeY + eyeR * 0.3, eyeR * 1.1, Math.PI * 1.15, Math.PI * 1.85);
         ctx.stroke();
       }
-      ctx.beginPath();
-      ctx.arc(0, eyeY + r * 0.12, r * 0.14, 0.1, Math.PI - 0.1);
-      ctx.stroke();
     } else if (isDanger) {
       for (let i = 0; i < EYE_SIGNS.length; i++) {
         const sign = EYE_SIGNS[i];
@@ -1422,42 +1955,83 @@ export class GameRenderer {
         ctx.arc(sign * eyeOffsetX, eyeY, eyeR * 0.55, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.beginPath();
-      ctx.arc(0, eyeY + r * 0.22, r * 0.085, 0, Math.PI * 2);
-      ctx.stroke();
-
       ctx.fillStyle = '#38BDF8';
       ctx.beginPath();
       ctx.moveTo(r * 0.42, -r * 0.42);
       ctx.quadraticCurveTo(r * 0.54, -r * 0.22, r * 0.42, -r * 0.18);
       ctx.quadraticCurveTo(r * 0.3, -r * 0.22, r * 0.42, -r * 0.42);
       ctx.fill();
-    } else {
-      if (isBlinking) {
-        for (let i = 0; i < EYE_SIGNS.length; i++) {
-          const sign = EYE_SIGNS[i];
-          ctx.beginPath();
-          ctx.moveTo(sign * eyeOffsetX - eyeR, eyeY);
-          ctx.lineTo(sign * eyeOffsetX + eyeR, eyeY);
-          ctx.stroke();
-        }
-      } else {
-        for (let i = 0; i < EYE_SIGNS.length; i++) {
-          const sign = EYE_SIGNS[i];
-          ctx.fillStyle = '#2B1810';
-          ctx.beginPath();
-          ctx.arc(sign * eyeOffsetX, eyeY, eyeR, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.arc(sign * eyeOffsetX - eyeR * 0.3, eyeY - eyeR * 0.3, eyeR * 0.35, 0, Math.PI * 2);
-          ctx.fill();
-        }
+    } else if (isBlinking) {
+      for (let i = 0; i < EYE_SIGNS.length; i++) {
+        const sign = EYE_SIGNS[i];
+        ctx.beginPath();
+        ctx.moveTo(sign * eyeOffsetX - eyeR, eyeY);
+        ctx.lineTo(sign * eyeOffsetX + eyeR, eyeY);
+        ctx.stroke();
       }
-      ctx.beginPath();
-      ctx.arc(0, eyeY + r * 0.1, r * 0.11, 0.2, Math.PI - 0.2);
-      ctx.stroke();
+    } else {
+      for (let i = 0; i < EYE_SIGNS.length; i++) {
+        const sign = EYE_SIGNS[i];
+        ctx.fillStyle = '#2B1810';
+        ctx.beginPath();
+        ctx.arc(sign * eyeOffsetX, eyeY, eyeR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(sign * eyeOffsetX - eyeR * 0.3, eyeY - eyeR * 0.3, eyeR * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
+
+    if (themeId === 'cats' && pattern !== 'cat_bell') {
+      // 小粉三角鼻 + ω 喵嘴 + 左右各两根俏皮胡须
+      ctx.fillStyle = '#FB7185';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.055, eyeY + r * 0.07);
+      ctx.lineTo(r * 0.055, eyeY + r * 0.07);
+      ctx.lineTo(0, eyeY + r * 0.13);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#2B1810';
+      ctx.lineWidth = Math.max(1.2, r * 0.04);
+      if (isDanger) {
+        ctx.beginPath();
+        ctx.arc(0, eyeY + r * 0.22, r * 0.085, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(-r * 0.055, eyeY + r * 0.16, r * 0.055, 0.15, Math.PI - 0.1);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(r * 0.055, eyeY + r * 0.16, r * 0.055, 0.1, Math.PI - 0.15);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(71, 85, 105, 0.72)';
+      ctx.lineWidth = Math.max(1, r * 0.032);
+      for (let i = 0; i < EYE_SIGNS.length; i++) {
+        const sign = EYE_SIGNS[i];
+        ctx.beginPath();
+        ctx.moveTo(sign * r * 0.38, eyeY + r * 0.08);
+        ctx.lineTo(sign * r * 0.62, eyeY + r * 0.04);
+        ctx.moveTo(sign * r * 0.38, eyeY + r * 0.16);
+        ctx.lineTo(sign * r * 0.62, eyeY + r * 0.2);
+        ctx.stroke();
+      }
+      return;
+    }
+
+    ctx.strokeStyle = '#2B1810';
+    ctx.beginPath();
+    if (isHappy) {
+      ctx.arc(0, eyeY + r * 0.12, r * 0.14, 0.1, Math.PI - 0.1);
+    } else if (isDanger) {
+      ctx.arc(0, eyeY + r * 0.22, r * 0.085, 0, Math.PI * 2);
+    } else {
+      ctx.arc(0, eyeY + r * 0.1, r * 0.11, 0.2, Math.PI - 0.2);
+    }
+    ctx.stroke();
   }
 
   private drawParticlesAndTexts(ctx: CanvasRenderingContext2D, state: GameRenderState): void {
@@ -1528,7 +2102,7 @@ export class GameRenderer {
 
   private drawHammerBanner(ctx: CanvasRenderingContext2D): void {
     const bx = 22;
-    const by = 122;
+    const by = 118;
     const bw = VIRTUAL_W - 44;
     const bh = 44;
     this.drawCard(ctx, bx, by, bw, bh, 22, 'rgba(220, 38, 38, 0.96)', '#FECACA');
@@ -1546,7 +2120,7 @@ export class GameRenderer {
 
   private drawUndoConfirmBanner(ctx: CanvasRenderingContext2D, state: GameRenderState): void {
     const bx = 18;
-    const by = 168;
+    const by = 164;
     const bw = VIRTUAL_W - 36;
     const bh = 50;
     this.drawCard(ctx, bx, by, bw, bh, 18, 'rgba(30, 41, 59, 0.94)', '#F59E0B');
@@ -1662,26 +2236,28 @@ export class GameRenderer {
     this.registerButton('tutorial_skip', skipX, skipY, skipW, skipH);
   }
 
-  private drawFirstWatermelonBanner(
-    ctx: CanvasRenderingContext2D,
-    theme: ThemeDef,
-    timer: number,
-  ): void {
-    const fadeIn = Math.min(1, (2.8 - timer) * 4);
+  private drawCelebrationBanner(ctx: CanvasRenderingContext2D, state: GameRenderState): void {
+    const duration = Math.max(0.5, state.bannerDuration);
+    const timer = state.bannerTimer;
+    const fadeIn = Math.min(1, (duration - timer) * 4.2);
     const fadeOut = Math.min(1, timer * 2.2);
     const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
-    const bw = 310;
-    const bh = 42;
+    const bw = 326;
+    const bh = 40;
     const bx = (VIRTUAL_W - bw) * 0.5;
-    const by = 118 - (1 - fadeIn) * 14;
+    const by = 118 - (1 - fadeIn) * 12;
+
+    const isEmerald = state.bannerAccent === 'emerald';
+    const fill = isEmerald ? 'rgba(16, 185, 129, 0.96)' : 'rgba(245, 158, 11, 0.96)';
+    const stroke = isEmerald ? '#A7F3D0' : '#FEF08A';
 
     ctx.globalAlpha = alpha;
-    this.drawCard(ctx, bx, by, bw, bh, 21, 'rgba(245, 158, 11, 0.96)', '#FEF08A');
+    this.drawCard(ctx, bx, by, bw, bh, 20, fill, stroke);
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 14px ${FONT_FAMILY}`;
+    ctx.font = `800 13px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`🏆 恭喜！本局首次合成【${theme.items[10].name}】！`, VIRTUAL_W * 0.5, by + bh * 0.5 + 0.5);
+    ctx.fillText(state.bannerText, VIRTUAL_W * 0.5, by + bh * 0.5 + 0.5);
     ctx.globalAlpha = 1;
   }
 
@@ -2009,7 +2585,11 @@ export class GameRenderer {
     const savedAgo = this.formatSavedAgo(state.resumeSnapshotSavedAt);
     ctx.fillStyle = '#64748B';
     ctx.font = `600 12px ${FONT_FAMILY}`;
-    ctx.fillText(`保存于 ${savedAgo} · 进度已自动存档`, VIRTUAL_W * 0.5, my + 123);
+    ctx.fillText(
+      `保存于 ${savedAgo} · 【${GAME_MODES[state.resumeSnapshotMode].label}】`,
+      VIRTUAL_W * 0.5,
+      my + 123,
+    );
 
     const maxItem = theme.items[Math.max(0, Math.min(10, state.resumeSnapshotMaxLevel))];
     this.drawCard(ctx, mx + 22, my + 142, mw - 44, 62, 14, '#F8FAFC', '#E2E8F0');
@@ -2094,31 +2674,32 @@ export class GameRenderer {
   ): void {
     this.drawModalBackdrop(ctx);
 
+    const isTimeUp = state.reviveReason === 'time_up';
     const mx = 34;
     const my = 178;
     const mw = VIRTUAL_W - 68;
     const mh = 354;
-    this.drawModalShell(ctx, mx, my, mw, mh, '#FFFDF9', '#F59E0B');
+    this.drawModalShell(ctx, mx, my, mw, mh, '#FFFDF9', isTimeUp ? '#0EA5E9' : '#F59E0B');
 
     const beat = 1 + Math.sin(state.elapsed * 9) * 0.08;
     ctx.save();
     ctx.translate(VIRTUAL_W * 0.5, my + 52);
     ctx.scale(beat, beat);
-    ctx.fillStyle = '#FEF3C7';
+    ctx.fillStyle = isTimeUp ? '#E0F2FE' : '#FEF3C7';
     ctx.beginPath();
     ctx.arc(0, 0, 32, 0, Math.PI * 2);
     ctx.fill();
     ctx.font = `34px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('⚡', 0, 2);
+    ctx.fillText(isTimeUp ? '⏱️' : '⚡', 0, 2);
     ctx.restore();
 
     ctx.fillStyle = '#5A3114';
     ctx.font = `900 24px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText('差一点就破纪录啦！', VIRTUAL_W * 0.5, my + 96);
+    ctx.fillText(isTimeUp ? '时间到！差一点破纪录！' : '差一点就破纪录啦！', VIRTUAL_W * 0.5, my + 96);
 
     const gap = state.bestScore > state.score ? state.bestScore - state.score : 0;
     ctx.fillStyle = '#9C6B3B';
@@ -2129,21 +2710,42 @@ export class GameRenderer {
         : `当前 ${state.score} 分 · 正在刷新历史新纪录！`;
     ctx.fillText(subText, VIRTUAL_W * 0.5, my + 132);
 
-    this.drawCard(ctx, mx + 22, my + 162, mw - 44, 58, 14, '#FFF7ED', '#FDBA74');
-    ctx.fillStyle = '#C2410C';
+    this.drawCard(
+      ctx,
+      mx + 22,
+      my + 162,
+      mw - 44,
+      58,
+      14,
+      isTimeUp ? '#F0F9FF' : '#FFF7ED',
+      isTimeUp ? '#7DD3FC' : '#FDBA74',
+    );
+    ctx.fillStyle = isTimeUp ? '#0369A1' : '#C2410C';
     ctx.font = `700 12.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const clearCount = Math.max(0, state.reviveClearCount);
-    ctx.fillText(
-      `🎬 看视频复活：立即清除 ${clearCount} 个危险水果 + ${state.reviveMaxSafeSeconds} 秒护盾`,
-      VIRTUAL_W * 0.5,
-      my + 181,
-    );
-    ctx.fillStyle = '#9A3412';
-    ctx.font = `600 11.5px ${FONT_FAMILY}`;
-    ctx.fillText('✨ 自动爆破上方堆积并结算加分，轻松续命', VIRTUAL_W * 0.5, my + 203);
+    if (isTimeUp) {
+      ctx.fillText(
+        `🎬 看视频加时：立即增加 +${AD_CONFIG.blitz.overtimeSeconds} 秒冲刺时间`,
+        VIRTUAL_W * 0.5,
+        my + 181,
+      );
+      ctx.fillStyle = '#0284C7';
+      ctx.font = `600 11.5px ${FONT_FAMILY}`;
+      ctx.fillText('✨ 保留当前场上水果与连击，继续冲刺高分', VIRTUAL_W * 0.5, my + 203);
+    } else {
+      const clearCount = Math.max(0, state.reviveClearCount);
+      ctx.fillText(
+        `🎬 看视频复活：立即清除 ${clearCount} 个危险水果 + ${state.reviveMaxSafeSeconds} 秒护盾`,
+        VIRTUAL_W * 0.5,
+        my + 181,
+      );
+      ctx.fillStyle = '#9A3412';
+      ctx.font = `600 11.5px ${FONT_FAMILY}`;
+      ctx.fillText('✨ 自动爆破上方堆积并结算加分，轻松续命', VIRTUAL_W * 0.5, my + 203);
+    }
 
+    const remainOvertime = Math.max(0, AD_CONFIG.blitz.maxOvertimePerRun - state.blitzOvertimeUsed);
     const remain = Math.max(0, state.maxRevives - state.revivesUsed);
     const btnX = mx + 24;
     const btnY = my + 236;
@@ -2155,9 +2757,11 @@ export class GameRenderer {
       btnY,
       btnW,
       btnH,
-      '#16A34A',
+      isTimeUp ? '#0284C7' : '#16A34A',
       '#FFFFFF',
-      `🎬 看视频立即复活（剩 ${remain}/${state.maxRevives} 次）`,
+      isTimeUp
+        ? `🎬 看视频加时 +${AD_CONFIG.blitz.overtimeSeconds} 秒（剩 ${remainOvertime}/${AD_CONFIG.blitz.maxOvertimePerRun} 次）`
+        : `🎬 看视频立即复活（剩 ${remain}/${state.maxRevives} 次）`,
       15,
     );
     this.registerButton('revive_watch_ad', btnX, btnY, btnW, btnH);
@@ -2168,7 +2772,7 @@ export class GameRenderer {
     ctx.font = `600 13px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('放弃复活，直接结算 ›', VIRTUAL_W * 0.5, giveY + 14);
+    ctx.fillText(isTimeUp ? '结束冲刺，直接结算 ›' : '放弃复活，直接结算 ›', VIRTUAL_W * 0.5, giveY + 14);
     this.registerButton('revive_give_up', giveX, giveY, 140, 30);
   }
 
@@ -2259,14 +2863,21 @@ export class GameRenderer {
     ctx.fillText('本局结算', VIRTUAL_W * 0.5, my + 22);
 
     if (state.isNewBest) {
-      this.drawRoundRect(ctx, VIRTUAL_W * 0.5 - 52, my + 54, 104, 24, 12);
+      this.drawRoundRect(ctx, VIRTUAL_W * 0.5 - 90, my + 53, 180, 24, 12);
       ctx.fillStyle = '#EF4444';
       ctx.fill();
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `800 12px ${FONT_FAMILY}`;
+      ctx.font = `800 11.5px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('🏆 刷新最高分!', VIRTUAL_W * 0.5, my + 66.5);
+      ctx.fillText(`🏆 刷新最高分 · ${GAME_MODES[state.mode].label}`, VIRTUAL_W * 0.5, my + 65.5);
+    } else {
+      this.drawCard(ctx, VIRTUAL_W * 0.5 - 56, my + 53, 112, 24, 12, '#FFF7ED', '#FDBA74');
+      ctx.fillStyle = '#C2410C';
+      ctx.font = `700 11px ${FONT_FAMILY}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(GAME_MODES[state.mode].shortLabel, VIRTUAL_W * 0.5, my + 65.5);
     }
 
     const maxItem = theme.items[Math.max(0, Math.min(10, state.maxLevelReached))];
@@ -2379,33 +2990,52 @@ export class GameRenderer {
     this.drawModalBackdrop(ctx);
 
     const mx = 22;
-    const my = 96;
+    const my = 84;
     const mw = VIRTUAL_W - 44;
-    const mh = 532;
+    const mh = 576;
     this.drawModalShell(ctx, mx, my, mw, mh, '#FFFDF9', '#A855F7');
 
     this.drawCloseButton(ctx, mx + mw - 40, my + 14);
     this.registerButton('modal_close', mx + mw - 44, my + 10, 36, 36);
 
+    let totalDiscovered = 0;
+    for (let i = 0; i < THEME_LIST.length; i++) {
+      const tid = THEME_LIST[i].id;
+      totalDiscovered += state.discoveredByTheme[tid]?.length ?? 0;
+    }
+
     ctx.fillStyle = '#5A3114';
-    ctx.font = `900 22px ${FONT_FAMILY}`;
+    ctx.font = `900 20px ${FONT_FAMILY}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('🎨 主题皮肤商店', mx + 22, my + 20);
+    ctx.fillText('🎨 主题皮肤 & 图鉴', mx + 22, my + 18);
 
     ctx.fillStyle = '#D97706';
-    ctx.font = `800 13px ${FONT_FAMILY}`;
-    ctx.fillText(`当前金币：🪙 ${state.coins}`, mx + 22, my + 50);
+    ctx.font = `800 12.5px ${FONT_FAMILY}`;
+    ctx.fillText(`当前金币：🪙 ${state.coins}`, mx + 22, my + 46);
 
-    for (let idx = 0; idx < THEME_LIST.length; idx++) {
+    ctx.fillStyle = '#7C3AED';
+    ctx.font = `800 12.5px ${FONT_FAMILY}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`📖 总图鉴 ${totalDiscovered}/${THEME_LIST.length * 11}`, mx + mw - 52, my + 46);
+
+    const pageSize = 3;
+    const totalPages = Math.max(1, Math.ceil(THEME_LIST.length / pageSize));
+    const page = Math.max(0, Math.min(totalPages - 1, state.shopPage));
+    const startIdx = page * pageSize;
+    const endIdx = Math.min(THEME_LIST.length, startIdx + pageSize);
+
+    for (let idx = startIdx; idx < endIdx; idx++) {
+      const slot = idx - startIdx;
       const t = THEME_LIST[idx];
-      const cardY = my + 82 + idx * 144;
-      const cardX = mx + 18;
-      const cardW = mw - 36;
-      const cardH = 132;
+      const cardY = my + 74 + slot * 146;
+      const cardX = mx + 16;
+      const cardW = mw - 32;
+      const cardH = 136;
       const isUnlocked = state.unlockedThemes.includes(t.id);
       const isActive = state.themeId === t.id;
       const adProg = state.themeAdProgress[t.id] || 0;
+      const discCount = state.discoveredByTheme[t.id]?.length ?? 0;
 
       this.drawCard(
         ctx,
@@ -2419,28 +3049,49 @@ export class GameRenderer {
       );
 
       ctx.fillStyle = '#3B200E';
-      ctx.font = `800 16px ${FONT_FAMILY}`;
+      ctx.font = `800 15.5px ${FONT_FAMILY}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(t.name, cardX + 16, cardY + 14);
+      ctx.fillText(t.name, cardX + 14, cardY + 12);
+      const nameW = ctx.measureText(t.name).width;
 
+      const badgeX = cardX + 20 + nameW;
       const statusLabel = isActive ? '使用中' : isUnlocked ? '已拥有' : '未解锁';
       const statusBg = isActive ? '#10B981' : isUnlocked ? '#3B82F6' : '#E2E8F0';
       const statusTextColor = isActive || isUnlocked ? '#FFFFFF' : '#64748B';
-      this.drawRoundRect(ctx, cardX + 94, cardY + 13, 48, 19, 9.5);
+      this.drawRoundRect(ctx, badgeX, cardY + 11, 46, 18, 9);
       ctx.fillStyle = statusBg;
       ctx.fill();
       ctx.fillStyle = statusTextColor;
-      ctx.font = `700 10px ${FONT_FAMILY}`;
+      ctx.font = `700 9.5px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(statusLabel, cardX + 118, cardY + 23);
+      ctx.fillText(statusLabel, badgeX + 23, cardY + 20.5);
 
       ctx.fillStyle = '#8C6245';
-      ctx.font = `600 11px ${FONT_FAMILY}`;
+      ctx.font = `600 10.5px ${FONT_FAMILY}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(t.subtitle, cardX + 16, cardY + 37);
+      ctx.fillText(t.subtitle, cardX + 14, cardY + 34);
+
+      // 图鉴收集进度条
+      ctx.fillStyle = '#6D28D9';
+      ctx.font = `700 10.5px ${FONT_FAMILY}`;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`📖 图鉴 ${discCount}/11`, cardX + 14, cardY + 58);
+
+      const barX = cardX + 86;
+      const barY = cardY + 54;
+      const barW = 96;
+      const barH = 7;
+      this.drawRoundRect(ctx, barX, barY, barW, barH, 3.5);
+      ctx.fillStyle = '#EDE9FE';
+      ctx.fill();
+      if (discCount > 0) {
+        this.drawRoundRect(ctx, barX, barY, Math.max(7, (barW * discCount) / 11), barH, 3.5);
+        ctx.fillStyle = '#8B5CF6';
+        ctx.fill();
+      }
 
       for (let sIdx = 0; sIdx < SKIN_SHOP_SAMPLE_LEVELS.length; sIdx++) {
         const item = t.items[SKIN_SHOP_SAMPLE_LEVELS[sIdx]];
@@ -2448,9 +3099,9 @@ export class GameRenderer {
           ctx,
           t.id,
           item,
-          cardX + cardW - 134 + sIdx * 36,
+          cardX + cardW - 122 + sIdx * 33,
           cardY + 36,
-          14,
+          13,
           0,
           false,
           true,
@@ -2460,7 +3111,7 @@ export class GameRenderer {
         );
       }
 
-      const actY = cardY + 76;
+      const actY = cardY + 80;
       if (isActive) {
         this.drawPillButton(ctx, cardX + 14, actY, cardW - 28, 40, '#10B981', '#FFFFFF', '✓ 使用中', 14);
       } else if (isUnlocked) {
@@ -2511,6 +3162,42 @@ export class GameRenderer {
         this.registerButton(`skin_buy_${t.id}`, cardX + 24 + adW, actY, coinW, 40, false);
       }
     }
+
+    // 底部分页栏
+    const footerY = my + 522;
+    const prevDisabled = page <= 0;
+    const nextDisabled = page >= totalPages - 1;
+    this.drawPillButton(
+      ctx,
+      mx + 24,
+      footerY,
+      104,
+      34,
+      prevDisabled ? '#E2E8F0' : '#A855F7',
+      prevDisabled ? '#94A3B8' : '#FFFFFF',
+      '◀ 上一页',
+      12.5,
+    );
+    this.registerButton('skin_shop_prev', mx + 24, footerY, 104, 34, prevDisabled);
+
+    ctx.fillStyle = '#5A3114';
+    ctx.font = `800 13px ${FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`第 ${page + 1} / ${totalPages} 页`, VIRTUAL_W * 0.5, footerY + 17.5);
+
+    this.drawPillButton(
+      ctx,
+      mx + mw - 128,
+      footerY,
+      104,
+      34,
+      nextDisabled ? '#E2E8F0' : '#A855F7',
+      nextDisabled ? '#94A3B8' : '#FFFFFF',
+      '下一页 ▶',
+      12.5,
+    );
+    this.registerButton('skin_shop_next', mx + mw - 128, footerY, 104, 34, nextDisabled);
   }
 
   private drawModalBackdrop(ctx: CanvasRenderingContext2D): void {
@@ -2634,7 +3321,7 @@ export class GameRenderer {
     const w = Math.min(VIRTUAL_W - 40, Math.max(150, textW + 34));
     const h = 38;
     const x = (VIRTUAL_W - w) * 0.5;
-    const y = 166;
+    const y = 164;
 
     this.drawRoundRect(ctx, x, y, w, h, 19);
     ctx.fillStyle = 'rgba(17, 24, 39, 0.9)';

@@ -1,5 +1,5 @@
 import { TIER_RADII } from '../config/themes';
-import { DANGER_Y, JAR_RECT, type FruitBody } from './types';
+import { DANGER_Y, JAR_RECT, type FruitBody, type GameMode } from './types';
 
 export interface MergeEvent {
   a: FruitBody;
@@ -10,10 +10,25 @@ export interface MergeEvent {
   isRainbowMerge: boolean;
 }
 
-const GRAVITY = 1520;
+interface ModePhysicsParams {
+  gravity: number;
+  restitution: number;
+  wallRestitution: number;
+}
+
+const CLASSIC_PHYSICS: ModePhysicsParams = {
+  gravity: 1520,
+  restitution: 0.14,
+  wallRestitution: 0.22,
+};
+
+const BOUNCY_PHYSICS: ModePhysicsParams = {
+  gravity: 1094,
+  restitution: 0.42,
+  wallRestitution: 0.48,
+};
+
 const SUB_STEPS = 6;
-const RESTITUTION = 0.14;
-const WALL_RESTITUTION = 0.22;
 const FRICTION = 0.26;
 const PENETRATION_SLOP = 0.5;
 const LINEAR_DAMPING_PER_FRAME = Math.pow(0.9965, SUB_STEPS);
@@ -71,7 +86,8 @@ export class PhysicsEngine {
     };
   }
 
-  public step(fruits: FruitBody[], rawDt: number): MergeEvent[] {
+  public step(fruits: FruitBody[], rawDt: number, mode: GameMode = 'classic'): MergeEvent[] {
+    const params = mode === 'bouncy' ? BOUNCY_PHYSICS : CLASSIC_PHYSICS;
     const dt = Math.min(rawDt, 1 / 30);
     const subDt = dt / SUB_STEPS;
     const linDamp = Math.pow(LINEAR_DAMPING_PER_FRAME, subDt * 60);
@@ -111,7 +127,7 @@ export class PhysicsEngine {
       // 1. 积分受力与速度（帧率无关阻尼）
       for (const f of fruits) {
         if (f.merging) continue;
-        f.vy += GRAVITY * subDt;
+        f.vy += params.gravity * subDt;
 
         // 限制极限速度防穿透
         const speedSq = f.vx * f.vx + f.vy * f.vy;
@@ -194,7 +210,7 @@ export class PhysicsEngine {
             const velAlongNormal = rvx * nx + rvy * ny;
 
             if (velAlongNormal < 0) {
-              const e = Math.abs(velAlongNormal) < 40 ? 0 : RESTITUTION;
+              const e = Math.abs(velAlongNormal) < 40 ? 0 : params.restitution;
               const jImpulse = (-(1 + e) * velAlongNormal) / invMassSum;
               const ix = jImpulse * nx;
               const iy = jImpulse * ny;
@@ -231,11 +247,11 @@ export class PhysicsEngine {
 
         if (f.x - f.radius < JAR_RECT.left) {
           f.x = JAR_RECT.left + f.radius;
-          if (f.vx < 0) f.vx = -f.vx * WALL_RESTITUTION;
+          if (f.vx < 0) f.vx = -f.vx * params.wallRestitution;
           f.angularVel -= f.vy * 0.002;
         } else if (f.x + f.radius > JAR_RECT.right) {
           f.x = JAR_RECT.right - f.radius;
-          if (f.vx > 0) f.vx = -f.vx * WALL_RESTITUTION;
+          if (f.vx > 0) f.vx = -f.vx * params.wallRestitution;
           f.angularVel += f.vy * 0.002;
         }
 
@@ -243,7 +259,7 @@ export class PhysicsEngine {
           f.y = JAR_RECT.bottom - f.radius;
           f.hasCollided = true;
           if (f.vy > 0) {
-            f.vy = Math.abs(f.vy) < 42 ? 0 : -f.vy * RESTITUTION;
+            f.vy = Math.abs(f.vy) < 42 ? 0 : -f.vy * params.restitution;
           }
           // 地面滚动摩擦
           f.vx *= floorDamp;

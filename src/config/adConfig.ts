@@ -2,6 +2,7 @@ export type PropType = 'hammer' | 'rainbow' | 'shake' | 'undo';
 
 export type RewardedAdScene =
   | 'revive'
+  | 'blitz_overtime'
   | 'prop_hammer'
   | 'prop_rainbow'
   | 'prop_shake'
@@ -53,6 +54,16 @@ export const AD_CONFIG = {
     safeSeconds: 3.5,
     /** 复活时至少清出的危险比例（按容器顶部向下） */
     clearTopRatio: 0.48,
+  },
+
+  /** 90秒极速冲刺模式配置 */
+  blitz: {
+    /** 默认对局总时长（秒） */
+    durationSeconds: 90,
+    /** 看激励视频加时时长（秒） */
+    overtimeSeconds: 20,
+    /** 单局最多允许加时次数 */
+    maxOvertimePerRun: 1,
   },
 
   /** 局内道具商业化与限次配置 */

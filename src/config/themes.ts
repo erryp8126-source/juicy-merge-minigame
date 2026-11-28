@@ -1,4 +1,14 @@
-export type ThemeId = 'fruit' | 'planet' | 'dessert';
+export type ThemeId = 'fruit' | 'planet' | 'dessert' | 'capybara' | 'cats';
+
+export const THEME_IDS: readonly ThemeId[] = [
+  'fruit',
+  'planet',
+  'dessert',
+  'capybara',
+  'cats',
+];
+
+export const DISCOVERY_REWARD_COINS = [0, 0, 0, 0, 10, 15, 20, 30, 45, 65, 100] as const;
 
 export interface ItemTierDef {
   level: number;
@@ -31,7 +41,22 @@ export interface ItemTierDef {
     | 'donut'
     | 'pudding'
     | 'cupcake'
-    | 'cake';
+    | 'cake'
+    | 'yuzu'
+    | 'duck'
+    | 'capy_baby'
+    | 'capy_towel'
+    | 'capy_yuzu'
+    | 'capy_leaf'
+    | 'capy_king'
+    | 'cat_bell'
+    | 'cat_kitten'
+    | 'cat_cow'
+    | 'cat_calico'
+    | 'cat_ragdoll'
+    | 'cat_tabby'
+    | 'cat_lucky'
+    | 'cat_king';
 }
 
 export interface ThemeDef {
@@ -153,6 +178,76 @@ export const THEMES: Record<ThemeId, ThemeDef> = {
       { level: 10, name: '梦幻蛋糕', radius: TIER_RADII[10], score: TIER_SCORES[10], baseColor: '#F472B6', lightColor: '#FDF2F8', darkColor: '#BE185D', accentColor: '#FACC15', pattern: 'cake' },
     ],
   },
+
+  capybara: {
+    id: 'capybara',
+    name: '卡皮巴拉温泉',
+    subtitle: '佛系水豚暖泉物语',
+    unlockCoins: 400,
+    unlockAdsRequired: 2,
+    bgTop: '#FFF6E5',
+    bgBottom: '#F5DCB8',
+    jarFill: 'rgba(255, 250, 238, 0.76)',
+    jarBorder: '#C68B59',
+    jarWallAccent: '#FFF4DC',
+    hudCardBg: 'rgba(255, 255, 255, 0.9)',
+    hudText: '#5C3A21',
+    hudSubText: '#9C6B43',
+    accentPrimary: '#EA8C38',
+    accentSecondary: '#65A30D',
+    isDark: false,
+    items: [
+      { level: 0, name: '小橘子', radius: TIER_RADII[0], score: TIER_SCORES[0], baseColor: '#FB923C', lightColor: '#FED7AA', darkColor: '#C2410C', accentColor: '#4D7C0F', pattern: 'yuzu' },
+      { level: 1, name: '温泉鸭', radius: TIER_RADII[1], score: TIER_SCORES[1], baseColor: '#FACC15', lightColor: '#FEF9C3', darkColor: '#CA8A04', accentColor: '#F97316', pattern: 'duck' },
+      { level: 2, name: '毛球幼豚', radius: TIER_RADII[2], score: TIER_SCORES[2], baseColor: '#C29368', lightColor: '#EBD3BA', darkColor: '#8B5E3C', accentColor: '#FFF8EC', pattern: 'capy_baby' },
+      { level: 3, name: '浴巾幼豚', radius: TIER_RADII[3], score: TIER_SCORES[3], baseColor: '#B88456', lightColor: '#E6C9AD', darkColor: '#7C4D2B', accentColor: '#FFFFFF', pattern: 'capy_towel' },
+      { level: 4, name: '头顶小橘豚', radius: TIER_RADII[4], score: TIER_SCORES[4], baseColor: '#AC7648', lightColor: '#DDBB99', darkColor: '#734522', accentColor: '#FB923C', pattern: 'capy_yuzu' },
+      { level: 5, name: '荷叶水豚', radius: TIER_RADII[5], score: TIER_SCORES[5], baseColor: '#9E683B', lightColor: '#D6AF8B', darkColor: '#693D1B', accentColor: '#65A30D', pattern: 'capy_leaf' },
+      { level: 6, name: '柚子汤豚', radius: TIER_RADII[6], score: TIER_SCORES[6], baseColor: '#965F34', lightColor: '#CFA37D', darkColor: '#5E3415', accentColor: '#F97316', pattern: 'capy_yuzu' },
+      { level: 7, name: '蒸汽温泉豚', radius: TIER_RADII[7], score: TIER_SCORES[7], baseColor: '#8D582E', lightColor: '#C99C75', darkColor: '#562F12', accentColor: '#FEF3C7', pattern: 'capy_towel' },
+      { level: 8, name: '大号卡皮', radius: TIER_RADII[8], score: TIER_SCORES[8], baseColor: '#845028', lightColor: '#C2936B', darkColor: '#4E290F', accentColor: '#84CC16', pattern: 'capy_leaf' },
+      { level: 9, name: '尊享大豚总', radius: TIER_RADII[9], score: TIER_SCORES[9], baseColor: '#7A4721', lightColor: '#BB8B62', darkColor: '#47230C', accentColor: '#FB923C', pattern: 'capy_yuzu' },
+      { level: 10, name: '佛系豚王', radius: TIER_RADII[10], score: TIER_SCORES[10], baseColor: '#713F1B', lightColor: '#BA875E', darkColor: '#3E1D08', accentColor: '#FACC15', pattern: 'capy_king' },
+    ],
+  },
+
+  cats: {
+    id: 'cats',
+    name: '招财喵星人',
+    subtitle: '福气招财萌猫养成',
+    unlockCoins: 600,
+    unlockAdsRequired: 2,
+    bgTop: '#FFF3EE',
+    bgBottom: '#FFD9CF',
+    jarFill: 'rgba(255, 249, 246, 0.78)',
+    jarBorder: '#E86F52',
+    jarWallAccent: '#FFF3EE',
+    hudCardBg: 'rgba(255, 255, 255, 0.9)',
+    hudText: '#5E2318',
+    hudSubText: '#A85644',
+    accentPrimary: '#EF4444',
+    accentSecondary: '#F59E0B',
+    isDark: false,
+    items: [
+      { level: 0, name: '小铃铛', radius: TIER_RADII[0], score: TIER_SCORES[0], baseColor: '#FACC15', lightColor: '#FEF08A', darkColor: '#CA8A04', accentColor: '#EF4444', pattern: 'cat_bell' },
+      { level: 1, name: '小奶猫', radius: TIER_RADII[1], score: TIER_SCORES[1], baseColor: '#FFF7ED', lightColor: '#FFFFFF', darkColor: '#E2CBB5', accentColor: '#FDA4AF', pattern: 'cat_kitten' },
+      { level: 2, name: '奶牛猫', radius: TIER_RADII[2], score: TIER_SCORES[2], baseColor: '#F8FAFC', lightColor: '#FFFFFF', darkColor: '#CBD5E1', accentColor: '#334155', pattern: 'cat_cow' },
+      { level: 3, name: '三花猫', radius: TIER_RADII[3], score: TIER_SCORES[3], baseColor: '#FFFBEB', lightColor: '#FFFFFF', darkColor: '#E5D3B3', accentColor: '#F97316', pattern: 'cat_calico' },
+      { level: 4, name: '布偶猫', radius: TIER_RADII[4], score: TIER_SCORES[4], baseColor: '#F5EFE6', lightColor: '#FFFFFF', darkColor: '#C5B4A3', accentColor: '#8D7B68', pattern: 'cat_ragdoll' },
+      { level: 5, name: '虎斑橘猫', radius: TIER_RADII[5], score: TIER_SCORES[5], baseColor: '#FB923C', lightColor: '#FED7AA', darkColor: '#C2410C', accentColor: '#9A3412', pattern: 'cat_tabby' },
+      { level: 6, name: '围巾福猫', radius: TIER_RADII[6], score: TIER_SCORES[6], baseColor: '#FFFDF7', lightColor: '#FFFFFF', darkColor: '#E7D5C4', accentColor: '#EF4444', pattern: 'cat_lucky' },
+      { level: 7, name: '金铃大猫', radius: TIER_RADII[7], score: TIER_SCORES[7], baseColor: '#F59E0B', lightColor: '#FDE68A', darkColor: '#B45309', accentColor: '#7C2D12', pattern: 'cat_tabby' },
+      { level: 8, name: '御守招财猫', radius: TIER_RADII[8], score: TIER_SCORES[8], baseColor: '#FEF3C7', lightColor: '#FFFFFF', darkColor: '#E5C07B', accentColor: '#DC2626', pattern: 'cat_lucky' },
+      { level: 9, name: '千两猫大人', radius: TIER_RADII[9], score: TIER_SCORES[9], baseColor: '#FDBA74', lightColor: '#FFEDD5', darkColor: '#C2410C', accentColor: '#FACC15', pattern: 'cat_calico' },
+      { level: 10, name: '胖橘招财王', radius: TIER_RADII[10], score: TIER_SCORES[10], baseColor: '#F97316', lightColor: '#FDBA74', darkColor: '#B45309', accentColor: '#FACC15', pattern: 'cat_king' },
+    ],
+  },
 };
 
-export const THEME_LIST: ThemeDef[] = [THEMES.fruit, THEMES.planet, THEMES.dessert];
+export const THEME_LIST: ThemeDef[] = [
+  THEMES.fruit,
+  THEMES.planet,
+  THEMES.dessert,
+  THEMES.capybara,
+  THEMES.cats,
+];

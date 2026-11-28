@@ -14,8 +14,44 @@ export const JAR_RECT = {
 } as const;
 
 export const DANGER_Y = 216;
-export const DROPPER_Y = 136;
+export const DROPPER_Y = 140;
 export const DANGER_LIMIT_SEC = 3.0;
+
+export type GameMode = 'classic' | 'blitz' | 'bouncy';
+
+export interface GameModeDef {
+  id: GameMode;
+  label: string;
+  shortLabel: string;
+  dropCooldown: number;
+  blitzSeconds: number;
+}
+
+export const GAME_MODES: Record<GameMode, GameModeDef> = {
+  classic: {
+    id: 'classic',
+    label: '经典模式',
+    shortLabel: '🍉 经典',
+    dropCooldown: 0.38,
+    blitzSeconds: 0,
+  },
+  blitz: {
+    id: 'blitz',
+    label: '90秒冲刺',
+    shortLabel: '⏱️ 90秒冲刺',
+    dropCooldown: 0.26,
+    blitzSeconds: 90,
+  },
+  bouncy: {
+    id: 'bouncy',
+    label: '弹跳狂欢',
+    shortLabel: '🏀 弹跳狂欢',
+    dropCooldown: 0.38,
+    blitzSeconds: 0,
+  },
+};
+
+export const GAME_MODE_LIST: readonly GameMode[] = ['classic', 'blitz', 'bouncy'];
 
 export const BANNER_SAFE_RECT = {
   x: 18,
@@ -115,6 +151,9 @@ export interface PersistedFruitData {
 export interface PersistedRunSnapshot {
   version: number;
   savedAt: number;
+  mode: GameMode;
+  blitzTimeLeft: number;
+  blitzOvertimeUsed: number;
   fruits: PersistedFruitData[];
   score: number;
   currentLevel: number;
@@ -155,10 +194,12 @@ export interface RunPropState {
 
 export interface SaveData {
   bestScore: number;
+  bestScoreByMode: Record<GameMode, number>;
   coins: number;
   activeTheme: ThemeId;
   unlockedThemes: ThemeId[];
   themeAdProgress: Record<ThemeId, number>;
+  discoveredByTheme: Record<ThemeId, number[]>;
   muted: boolean;
   totalWatermelons: number;
   totalGames: number;
@@ -167,6 +208,9 @@ export interface SaveData {
 
 export interface GameRenderState {
   phase: GamePhase;
+  mode: GameMode;
+  blitzTimeLeft: number;
+  blitzOvertimeUsed: number;
   themeId: ThemeId;
   score: number;
   displayScore: number;
@@ -193,6 +237,7 @@ export interface GameRenderState {
   reviveMaxSafeSeconds: number;
   reviveSweepTimer: number;
   reviveClearCount: number;
+  reviveReason: 'overflow' | 'time_up';
   revivesUsed: number;
   maxRevives: number;
   maxLevelReached: number;
@@ -206,12 +251,15 @@ export interface GameRenderState {
   rainbowActivateTimer: number;
   skinUnlockBannerTimer: number;
   skinUnlockBannerName: string;
+  bannerText: string;
+  bannerAccent: 'gold' | 'emerald';
+  bannerTimer: number;
+  bannerDuration: number;
   props: Record<PropType, RunPropState>;
   pendingPropModal: PropType | null;
   shakeVisualTimer: number;
   flashAlpha: number;
   flashColor: string;
-  firstWatermelonBannerTimer: number;
   adLoading: boolean;
   tutorialStep: TutorialStep;
   tutorialHighlightProp: PropType | null;
@@ -219,10 +267,13 @@ export interface GameRenderState {
   resumeSnapshotFruitCount: number;
   resumeSnapshotMaxLevel: number;
   resumeSnapshotSavedAt: number;
+  resumeSnapshotMode: GameMode;
+  shopPage: number;
   elapsed: number;
   toastText: string;
   toastTimer: number;
   unlockedThemes: readonly ThemeId[];
   themeAdProgress: Readonly<Record<ThemeId, number>>;
+  discoveredByTheme: Readonly<Record<ThemeId, readonly number[]>>;
   platformName: 'wechat' | 'douyin' | 'web';
 }
