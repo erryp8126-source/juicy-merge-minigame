@@ -124,6 +124,8 @@ export interface FruitSnapshot {
   hasCollided: boolean;
 }
 
+export type PersistedReviveReason = 'overflow' | 'blitz_timeup';
+
 export interface BoardSnapshot {
   fruits: FruitSnapshot[];
   score: number;
@@ -137,6 +139,12 @@ export interface BoardSnapshot {
   droppedLevel: number;
   droppedIsRainbow: boolean;
   droppedLabel: string;
+  prevModeBestScore: number;
+  prevBestScore: number;
+  prevIsNewBest: boolean;
+  stepCoinsEarned: number;
+  stepWatermelonsEarned: number;
+  stepDiscovered: Array<{ themeId: ThemeId; level: number }>;
 }
 
 export interface PersistedFruitData {
@@ -154,6 +162,8 @@ export interface PersistedRunSnapshot {
   mode: GameMode;
   blitzTimeLeft: number;
   blitzOvertimeUsed: number;
+  pendingRevive?: boolean;
+  reviveReason?: PersistedReviveReason;
   fruits: PersistedFruitData[];
   score: number;
   currentLevel: number;
@@ -248,6 +258,8 @@ export interface GameRenderState {
   undoConfirmLabel: string;
   undoConfirmTargetScore: number;
   undoConfirmScoreDiff: number;
+  actionConfirmActive: boolean;
+  actionConfirmText: string;
   rainbowActivateTimer: number;
   skinUnlockBannerTimer: number;
   skinUnlockBannerName: string;

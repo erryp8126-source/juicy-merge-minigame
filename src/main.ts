@@ -15,7 +15,12 @@ function bootstrapWeb(): void {
   const adManager = new AdManager(adapter);
   const engine = new GameEngine(adapter, adManager);
 
-  adOverlay.bindRuntime(adManager, engine);
+  if (import.meta.env.DEV) {
+    void import('./web/WebDebugPanel').then(({ mountWebDebugPanel }) => {
+      mountWebDebugPanel(adOverlay, adManager, engine);
+    });
+  }
+
   engine.start();
 }
 

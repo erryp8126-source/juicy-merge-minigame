@@ -257,10 +257,12 @@ export class GameRenderer {
     // 10. 底部 Banner 广告安全预留区
     this.drawBannerSafeArea(ctx, theme, state.platformName);
 
-    // 11. 锤子模式：压暗非瓶内区域 + 顶部显眼操作条（取消不扣次数）
+    // 11. 锤子模式 / 重开切模式二次确认 / 撤回确认浮条
     if (state.phase === 'hammer_target') {
       this.drawHammerSpotlight(ctx);
       this.drawHammerBanner(ctx);
+    } else if (state.actionConfirmActive && state.phase === 'playing') {
+      this.drawActionConfirmBanner(ctx, state);
     } else if (state.undoConfirmPending && state.phase === 'playing') {
       this.drawUndoConfirmBanner(ctx, state);
     }
@@ -2118,6 +2120,41 @@ export class GameRenderer {
     this.registerButton('hammer_cancel', cancelX, cancelY, 64, 30);
   }
 
+  private drawActionConfirmBanner(ctx: CanvasRenderingContext2D, state: GameRenderState): void {
+    const bx = 18;
+    const by = 164;
+    const bw = VIRTUAL_W - 36;
+    const bh = 50;
+    this.drawCard(ctx, bx, by, bw, bh, 18, 'rgba(30, 41, 59, 0.94)', '#F97316');
+
+    ctx.fillStyle = '#FFEDD5';
+    ctx.font = `800 12px ${FONT_FAMILY}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(state.actionConfirmText, bx + 14, by + 17);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `600 10.5px ${FONT_FAMILY}`;
+    ctx.fillText('再点一次对应按钮或点确认生效 · 点空白处取消', bx + 14, by + 35);
+
+    const okX = bx + bw - 94;
+    const okY = by + 10;
+    this.drawPillButton(ctx, okX, okY, 54, 30, '#F97316', '#FFFFFF', '确认', 12);
+    this.registerButton('action_confirm_ok', okX, okY, 54, 30);
+
+    const cancelX = bx + bw - 34;
+    const cancelY = by + 10;
+    this.drawRoundRect(ctx, cancelX, cancelY, 26, 30, 12);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fill();
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = `700 12px ${FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('✕', cancelX + 13, cancelY + 15.5);
+    this.registerButton('action_confirm_cancel', cancelX, cancelY, 26, 30);
+  }
+
   private drawUndoConfirmBanner(ctx: CanvasRenderingContext2D, state: GameRenderState): void {
     const bx = 18;
     const by = 164;
@@ -2514,6 +2551,11 @@ export class GameRenderer {
     theme: ThemeDef,
     platformName: 'wechat' | 'douyin' | 'web',
   ): void {
+    // 仅在 Web 本地开发预览态显示安全区示意；微信/抖音及 H5 生产态保持干净留白，避免占位文案影响提审
+    if (!(platformName === 'web' && import.meta.env.DEV)) {
+      return;
+    }
+
     const { x, y, w, h } = BANNER_SAFE_RECT;
     this.drawRoundRect(ctx, x, y, w, h, 12);
     ctx.fillStyle = theme.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(130, 82, 34, 0.08)';
@@ -2528,11 +2570,7 @@ export class GameRenderer {
     ctx.font = `600 11px ${FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const label =
-      platformName === 'web'
-        ? '底部 Banner 广告安全预留区（距道具栏 8px 防误触）'
-        : 'Banner 广告位';
-    ctx.fillText(label, x + w * 0.5, y + h * 0.5);
+    ctx.fillText('底部 Banner 广告安全预留区（距道具栏 8px 防误触）', x + w * 0.5, y + h * 0.5);
   }
 
   private formatSavedAgo(savedAt: number): string {

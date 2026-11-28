@@ -34,10 +34,15 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   private rewardedErrorHandler: ((err: any) => void) | null = null;
   private pendingRewardResolve: ((res: RewardedAdResult) => void) | null = null;
   private activeRewardScene: RewardedAdScene | null = null;
+  private isRetryingRewarded = false;
+  private lastRewardErrorCode: string | number | null = null;
 
   private bannerAd: any = null;
   private bannerResizeHandler: ((size: { width: number; height: number }) => void) | null = null;
   private bannerErrorHandler: (() => void) | null = null;
+  private bannerHeight = 0;
+  private bannerVisible = false;
+  private readonly resizeListeners = new Set<() => void>();
 
   private interstitialAd: any = null;
   private interstitialErrorHandler: (() => void) | null = null;
@@ -88,10 +93,13 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
 
       const rawTop = Math.max(safeTop, capsuleBottom);
       const maxTop = windowHeight > 0 ? Math.round(windowHeight * 0.25) : rawTop;
-      const maxBottom = windowHeight > 0 ? Math.round(windowHeight * 0.15) : safeBottom;
+      const bannerInset = this.bannerVisible && this.bannerHeight > 0 ? this.bannerHeight : 0;
+      const rawBottom = bannerInset > 0 ? safeBottom + bannerInset : safeBottom;
+      const maxBottom =
+        windowHeight > 0 ? Math.round(windowHeight * (bannerInset > 0 ? 0.28 : 0.15)) : rawBottom;
       return {
         top: Math.min(rawTop, maxTop),
-        bottom: Math.min(safeBottom, maxBottom),
+        bottom: Math.min(rawBottom, maxBottom),
       };
     } catch {
       return { top: 0, bottom: 0 };
@@ -129,9 +137,28 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   }
 
   public onResize(callback: () => void): () => void {
-    if (typeof tt.onWindowResize !== 'function') return () => {};
-    tt.onWindowResize(callback);
-    return () => tt.offWindowResize?.(callback);
+    this.resizeListeners.add(callback);
+    const hasNative = typeof tt.onWindowResize === 'function';
+    if (hasNative) {
+      tt.onWindowResize(callback);
+    }
+    return () => {
+      this.resizeListeners.delete(callback);
+      if (hasNative) {
+        tt.offWindowResize?.(callback);
+      }
+    };
+  }
+
+  private notifyResize(): void {
+    if (this.destroyed) return;
+    for (const listener of this.resizeListeners) {
+      try {
+        listener();
+      } catch {
+        // ignore resize callback errors
+      }
+    }
   }
 
   public onHide(callback: () => void): () => void {
@@ -253,6 +280,17 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     });
   }
 
+  private settlePendingReward(res: RewardedAdResult): void {
+    const resolver = this.pendingRewardResolve;
+    this.pendingRewardResolve = null;
+    this.activeRewardScene = null;
+    this.isRetryingRewarded = false;
+    this.lastRewardErrorCode = null;
+    if (resolver) {
+      resolver(res);
+    }
+  }
+
   private initRewardedVideoSingleton(): void {
     const adUnitId = AD_CONFIG.douyin.rewardedVideo;
     if (isPlaceholderId(adUnitId) || typeof tt.createRewardedVideoAd !== 'function') {
@@ -261,14 +299,10 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     this.rewardedAd = tt.createRewardedVideoAd({ adUnitId });
 
     this.rewardedCloseHandler = (res: { isEnded?: boolean }) => {
-      const resolver = this.pendingRewardResolve;
+      if (!this.pendingRewardResolve) return;
       const scene = this.activeRewardScene || 'revive';
-      this.pendingRewardResolve = null;
-      this.activeRewardScene = null;
-      if (!resolver) return;
-
       const completed = Boolean(res?.isEnded);
-      resolver({
+      this.settlePendingReward({
         rewarded: completed,
         reason: completed ? 'completed' : 'abandoned',
         scene,
@@ -277,18 +311,19 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     };
 
     this.rewardedErrorHandler = (err: any) => {
-      const resolver = this.pendingRewardResolve;
-      const scene = this.activeRewardScene || 'revive';
-      this.pendingRewardResolve = null;
-      this.activeRewardScene = null;
-      if (resolver) {
-        resolver({
-          rewarded: false,
-          reason: 'load_failed',
-          scene,
-          message: `暂无可用广告（${err?.errCode ?? 'ERR'}），请稍后重试`,
-        });
+      this.lastRewardErrorCode = err?.errCode ?? null;
+      // 首次 show() 失败后会自动触发 load().then(() => show()) 重试，重试期间忽略首次 onError
+      if (this.isRetryingRewarded) {
+        return;
       }
+      if (!this.pendingRewardResolve) return;
+      const scene = this.activeRewardScene || 'revive';
+      this.settlePendingReward({
+        rewarded: false,
+        reason: 'load_failed',
+        scene,
+        message: `暂无可用广告（${err?.errCode ?? 'ERR'}），请稍后重试`,
+      });
     };
 
     this.rewardedAd.onClose(this.rewardedCloseHandler);
@@ -311,22 +346,40 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     return new Promise((resolve) => {
       this.pendingRewardResolve = resolve;
       this.activeRewardScene = scene;
+      this.isRetryingRewarded = true;
+      this.lastRewardErrorCode = null;
 
-      this.rewardedAd
-        .show()
-        .catch(() => this.rewardedAd?.load().then(() => this.rewardedAd?.show()))
+      let initialShowPromise: Promise<unknown>;
+      try {
+        initialShowPromise = Promise.resolve(this.rewardedAd.show());
+      } catch (err) {
+        initialShowPromise = Promise.reject(err);
+      }
+
+      initialShowPromise
         .catch(() => {
-          if (this.pendingRewardResolve) {
-            const cb = this.pendingRewardResolve;
-            this.pendingRewardResolve = null;
-            this.activeRewardScene = null;
-            cb({
-              rewarded: false,
-              reason: 'load_failed',
-              scene,
-              message: '广告拉取失败，请稍后重试',
-            });
+          if (this.destroyed || !this.rewardedAd) {
+            return Promise.reject(new Error('rewarded_ad_unavailable'));
           }
+          return Promise.resolve(this.rewardedAd.load()).then(() => {
+            if (this.destroyed || !this.rewardedAd) {
+              return Promise.reject(new Error('rewarded_ad_unavailable'));
+            }
+            return this.rewardedAd.show();
+          });
+        })
+        .then(() => {
+          this.isRetryingRewarded = false;
+        })
+        .catch((err: any) => {
+          if (!this.pendingRewardResolve) return;
+          const code = err?.errCode ?? this.lastRewardErrorCode ?? 'ERR';
+          this.settlePendingReward({
+            rewarded: false,
+            reason: 'load_failed',
+            scene,
+            message: `广告拉取失败（${code}），请稍后重试`,
+          });
         });
     });
   }
@@ -350,18 +403,46 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
       this.bannerResizeHandler = (size: { width: number; height: number }) => {
         if (!this.bannerAd) return;
         const latestVp = this.getViewport();
-        this.bannerAd.style.left = (latestVp.width - size.width) / 2;
-        this.bannerAd.style.top = latestVp.height - latestVp.safeAreaBottom - size.height;
+        const bannerW =
+          Number.isFinite(size?.width) && size.width > 0 ? size.width : targetWidth;
+        const bannerH =
+          Number.isFinite(size?.height) && size.height > 0 ? Math.ceil(size.height) : 0;
+        this.bannerAd.style.left = (latestVp.width - bannerW) / 2;
+        this.bannerAd.style.top = latestVp.height - latestVp.safeAreaBottom - bannerH;
+        if (bannerH !== this.bannerHeight) {
+          this.bannerHeight = bannerH;
+          this.notifyResize();
+        }
       };
-      this.bannerErrorHandler = () => {};
+      this.bannerErrorHandler = () => {
+        if (this.bannerVisible || this.bannerHeight > 0) {
+          this.bannerVisible = false;
+          this.bannerHeight = 0;
+          this.notifyResize();
+        }
+      };
       this.bannerAd.onResize(this.bannerResizeHandler);
       this.bannerAd.onError(this.bannerErrorHandler);
     }
-    this.bannerAd.show?.().catch(() => {});
+    const wasVisible = this.bannerVisible;
+    this.bannerVisible = true;
+    if (!wasVisible && this.bannerHeight > 0) {
+      this.notifyResize();
+    }
+    Promise.resolve(this.bannerAd.show?.()).catch(() => {
+      if (this.bannerVisible) {
+        this.bannerVisible = false;
+        this.notifyResize();
+      }
+    });
   }
 
   public hideBannerRaw(): void {
     this.bannerAd?.hide?.();
+    if (this.bannerVisible) {
+      this.bannerVisible = false;
+      this.notifyResize();
+    }
   }
 
   public showInterstitialRaw(_scene: string): Promise<InterstitialResult> {
@@ -402,12 +483,14 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     this.destroyed = true;
 
     if (this.pendingRewardResolve) {
-      const cb = this.pendingRewardResolve;
       const scene = this.activeRewardScene || 'revive';
-      this.pendingRewardResolve = null;
-      this.activeRewardScene = null;
-      cb({ rewarded: false, reason: 'abandoned', scene });
+      this.settlePendingReward({ rewarded: false, reason: 'abandoned', scene });
     }
+    this.isRetryingRewarded = false;
+    this.lastRewardErrorCode = null;
+    this.bannerHeight = 0;
+    this.bannerVisible = false;
+    this.resizeListeners.clear();
 
     if (this.rewardedAd) {
       if (this.rewardedCloseHandler) this.rewardedAd.offClose?.(this.rewardedCloseHandler);

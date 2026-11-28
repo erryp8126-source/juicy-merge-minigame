@@ -117,6 +117,13 @@ export class GameEngine {
   private toastTimer = 0;
   private undoConfirmPending = false;
   private undoConfirmTimer = 0;
+  private pendingRevive = false;
+  private actionConfirmPending:
+    | { kind: 'restart' }
+    | { kind: 'switch_mode'; mode: GameMode }
+    | null = null;
+  private actionConfirmTimer = 0;
+  private actionConfirmText = '';
   private rainbowActivateTimer = 0;
   private skinUnlockBannerTimer = 0;
   private skinUnlockBannerName = '';
@@ -179,6 +186,8 @@ export class GameEngine {
       undoConfirmLabel: '',
       undoConfirmTargetScore: 0,
       undoConfirmScoreDiff: 0,
+      actionConfirmActive: false,
+      actionConfirmText: '',
       rainbowActivateTimer: 0,
       skinUnlockBannerTimer: 0,
       skinUnlockBannerName: '',
@@ -216,6 +225,9 @@ export class GameEngine {
     const savedRun = this.store.loadRunSnapshot();
     if (savedRun) {
       this.pendingResumeSnapshot = savedRun;
+      this.mode = savedRun.mode ?? 'classic';
+      this.renderState.mode = this.mode;
+      this.renderState.bestScore = save.bestScoreByMode[this.mode] ?? save.bestScore;
       this.phase = 'resume_prompt';
     }
   }
@@ -273,14 +285,26 @@ export class GameEngine {
     const vp = this.adapter.getViewport();
     const insets = this.adapter.getSafeAreaInsets();
     const canvas = this.adapter.getCanvas();
-    canvas.width = Math.round(vp.width * vp.pixelRatio);
-    canvas.height = Math.round(vp.height * vp.pixelRatio);
+    const targetW = Math.round(vp.width * vp.pixelRatio);
+    const targetH = Math.round(vp.height * vp.pixelRatio);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     if (canvas.style) {
-      canvas.style.width = `${vp.width}px`;
-      canvas.style.height = `${vp.height}px`;
+      const cssW = `${vp.width}px`;
+      const cssH = `${vp.height}px`;
+      if (canvas.style.width !== cssW) canvas.style.width = cssW;
+      if (canvas.style.height !== cssH) canvas.style.height = cssH;
     }
     this.ctx.setTransform(vp.pixelRatio, 0, 0, vp.pixelRatio, 0, 0);
     this.transform = this.renderer.computeTransform(vp.width, vp.height, insets);
+  }
+
+  private clearActionConfirm(): void {
+    this.actionConfirmPending = null;
+    this.actionConfirmTimer = 0;
+    this.actionConfirmText = '';
   }
 
   private createInitialProps(): Record<PropType, RunPropState> {
@@ -322,6 +346,8 @@ export class GameEngine {
     this.cancelReboundTimer = 0;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.pendingRevive = false;
+    this.clearActionConfirm();
     this.rainbowActivateTimer = 0;
     this.dropCooldown = 0;
     this.currentLevel = this.rollNextDropLevel();
@@ -348,6 +374,8 @@ export class GameEngine {
     this.bannerQueue = [];
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.pendingRevive = false;
+    this.clearActionConfirm();
     this.rainbowActivateTimer = 0;
     this.tutorialStep = this.store.getData().hasCompletedTutorial ? 4 : 0;
     this.tutorialStep2Timer = 0;
@@ -446,8 +474,9 @@ export class GameEngine {
       return;
     }
 
-    // 若正处于撤回二次确认态，点击容器或空白处先取消确认，避免误投球
-    if (this.undoConfirmPending && this.phase === 'playing') {
+    // 若正处于操作确认态或撤回二次确认态，点击容器或空白处先取消确认，避免误投球
+    if ((this.actionConfirmPending || this.undoConfirmPending) && this.phase === 'playing') {
+      this.clearActionConfirm();
       this.undoConfirmPending = false;
       this.undoConfirmTimer = 0;
       return;
@@ -552,7 +581,14 @@ export class GameEngine {
     }
 
     if (!this.currentIsRainbow && this.currentLevel <= 3) {
-      this.store.recordDiscovery(this.store.getData().activeTheme, this.currentLevel);
+      const activeTheme = this.store.getData().activeTheme;
+      const disc = this.store.recordDiscovery(activeTheme, this.currentLevel);
+      if (disc.isNew && this.lastSnapshot) {
+        this.lastSnapshot.stepDiscovered.push({
+          themeId: activeTheme,
+          level: this.currentLevel,
+        });
+      }
     }
 
     this.dropCooldown = GAME_MODES[this.mode].dropCooldown;
@@ -560,6 +596,7 @@ export class GameEngine {
     this.rainbowActivateTimer = 0;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.clearActionConfirm();
     this.currentLevel = this.nextLevel;
     this.nextLevel = this.rollNextDropLevel();
     this.aimX = this.clampAimX(this.aimX);
@@ -569,7 +606,8 @@ export class GameEngine {
   }
 
   private saveUndoSnapshot(): void {
-    const theme = THEMES[this.store.getData().activeTheme];
+    const save = this.store.getData();
+    const theme = THEMES[save.activeTheme];
     const droppedLabel = this.currentIsRainbow
       ? '万能彩球'
       : theme.items[Math.max(0, Math.min(10, this.currentLevel))].name;
@@ -598,6 +636,12 @@ export class GameEngine {
       droppedLevel: this.currentLevel,
       droppedIsRainbow: this.currentIsRainbow,
       droppedLabel,
+      prevModeBestScore: save.bestScoreByMode[this.mode] ?? 0,
+      prevBestScore: save.bestScore,
+      prevIsNewBest: this.isNewBest,
+      stepCoinsEarned: 0,
+      stepWatermelonsEarned: 0,
+      stepDiscovered: [],
     };
   }
 
@@ -627,6 +671,18 @@ export class GameEngine {
       this.undoConfirmTimer = 0;
     }
 
+    if (
+      id !== 'action_confirm_ok' &&
+      id !== 'action_confirm_cancel' &&
+      id !== 'hud_restart' &&
+      id !== 'mode_classic' &&
+      id !== 'mode_blitz' &&
+      id !== 'mode_bouncy' &&
+      this.actionConfirmPending
+    ) {
+      this.clearActionConfirm();
+    }
+
     // 撤回二次确认浮动条按钮
     if (id === 'undo_confirm_ok') {
       this.undoConfirmPending = true;
@@ -640,6 +696,25 @@ export class GameEngine {
       return;
     }
 
+    // 重开 / 切换模式二次确认浮动条按钮
+    if (id === 'action_confirm_ok') {
+      const pending = this.actionConfirmPending;
+      this.clearActionConfirm();
+      if (!pending) return;
+      if (pending.kind === 'restart') {
+        this.startNewRun(true);
+        this.showToast('🔄 已开始新的一局');
+      } else if (pending.kind === 'switch_mode') {
+        this.switchMode(pending.mode);
+      }
+      return;
+    }
+    if (id === 'action_confirm_cancel') {
+      this.clearActionConfirm();
+      this.showToast('已取消操作');
+      return;
+    }
+
     // 顶部 HUD
     if (id === 'hud_mute') {
       const nextMuted = !this.store.getData().muted;
@@ -648,6 +723,21 @@ export class GameEngine {
       return;
     }
     if (id === 'hud_restart') {
+      if (this.fruits.length > 0 && this.phase === 'playing') {
+        if (this.actionConfirmPending?.kind === 'restart') {
+          this.clearActionConfirm();
+          this.startNewRun(true);
+          this.showToast('🔄 已开始新的一局');
+        } else {
+          this.undoConfirmPending = false;
+          this.undoConfirmTimer = 0;
+          this.actionConfirmPending = { kind: 'restart' };
+          this.actionConfirmTimer = 5.0;
+          this.actionConfirmText = '🔄 放弃当前对局并重新开始？';
+        }
+        return;
+      }
+      this.clearActionConfirm();
       this.startNewRun(true);
       this.showToast('🔄 已开始新的一局');
       return;
@@ -683,8 +773,12 @@ export class GameEngine {
       return;
     }
     if (id === 'resume_new_game') {
+      if (this.pendingResumeSnapshot?.mode && this.pendingResumeSnapshot.mode !== this.mode) {
+        this.mode = this.pendingResumeSnapshot.mode;
+        this.renderer.resetLayerCaches();
+      }
       this.startNewRun(true, true);
-      this.showToast('🔄 已开始新的一局');
+      this.showToast(`🔄 已开始【${GAME_MODES[this.mode].label}】新对局`);
       return;
     }
 
@@ -741,9 +835,28 @@ export class GameEngine {
     }
     if (id === 'mode_classic' || id === 'mode_blitz' || id === 'mode_bouncy') {
       const targetMode = id.replace('mode_', '') as GameMode;
-      if (targetMode !== this.mode) {
-        this.switchMode(targetMode);
+      if (targetMode === this.mode) {
+        this.clearActionConfirm();
+        return;
       }
+      if (this.fruits.length > 0 && this.phase === 'playing') {
+        if (
+          this.actionConfirmPending?.kind === 'switch_mode' &&
+          this.actionConfirmPending.mode === targetMode
+        ) {
+          this.clearActionConfirm();
+          this.switchMode(targetMode);
+        } else {
+          this.undoConfirmPending = false;
+          this.undoConfirmTimer = 0;
+          this.actionConfirmPending = { kind: 'switch_mode', mode: targetMode };
+          this.actionConfirmTimer = 5.0;
+          this.actionConfirmText = `✨ 放弃当前对局并切换【${GAME_MODES[targetMode].label}】？`;
+        }
+        return;
+      }
+      this.clearActionConfirm();
+      this.switchMode(targetMode);
       return;
     }
 
@@ -893,6 +1006,15 @@ export class GameEngine {
     }
 
     this.pendingPropModal = null;
+    if (
+      propId !== 'undo' &&
+      this.lastSnapshot &&
+      this.lastSnapshot.stepCoinsEarned > 0 &&
+      this.store.getData().coins < this.lastSnapshot.stepCoinsEarned
+    ) {
+      // 仅当本次扣币已动用本步待回滚的临时奖励金币时，提交局面防止先花后撤
+      this.lastSnapshot = null;
+    }
     if (this.tutorialStep === 3) this.completeTutorial();
     this.adManager.track('prop_used', { prop: propId, source: 'coins' });
 
@@ -918,6 +1040,7 @@ export class GameEngine {
       this.spawnBurstParticles(this.aimX, DROPPER_Y, '#C084FC', 28, 14);
       this.adapter.playSound('unlock');
       this.adapter.vibrate('medium');
+      this.persistRunSnapshot(false);
       this.showToast('🌈 已变为万能彩球（碰谁升一级）');
       return true;
     }
@@ -933,6 +1056,7 @@ export class GameEngine {
     if (propId === 'undo') {
       if (!this.lastSnapshot) return false;
       const snap = this.lastSnapshot;
+      const preserveRainbow = this.currentIsRainbow;
       this.fruits = snap.fruits.map((sf) => {
         const b = this.physics.createFruit(sf.level, sf.x, sf.y, {
           isRainbow: sf.isRainbow,
@@ -947,9 +1071,10 @@ export class GameEngine {
       });
       this.score = snap.score;
       this.displayScore = snap.score;
+      this.isNewBest = snap.prevIsNewBest;
       this.maxLevelReached = snap.maxLevelReached;
       this.currentLevel = snap.currentLevel;
-      this.currentIsRainbow = snap.currentIsRainbow;
+      this.currentIsRainbow = preserveRainbow || snap.currentIsRainbow;
       this.nextLevel = snap.nextLevel;
       this.comboCount = snap.comboCount;
       this.comboTimer = snap.comboTimer;
@@ -957,10 +1082,35 @@ export class GameEngine {
       this.aimX = this.clampAimX(this.aimX);
       this.lastSnapshot = null;
       this.dangerTimer = 0;
+
+      if (
+        snap.stepCoinsEarned > 0 ||
+        snap.stepWatermelonsEarned > 0 ||
+        snap.stepDiscovered.length > 0 ||
+        this.store.getData().bestScoreByMode[this.mode] > snap.prevModeBestScore ||
+        this.store.getData().bestScore > snap.prevBestScore
+      ) {
+        this.store.rollbackUndoRewards({
+          mode: this.mode,
+          coinsToDeduct: snap.stepCoinsEarned,
+          watermelonsToDeduct: snap.stepWatermelonsEarned,
+          prevModeBestScore: snap.prevModeBestScore,
+          prevBestScore: snap.prevBestScore,
+          discoveredToRevert: snap.stepDiscovered,
+        });
+        this.store.flush();
+      }
+
       this.adapter.playSound('undo');
       this.adapter.vibrate('light');
       this.persistRunSnapshot(false);
-      this.showToast('↩️ 已撤回上一次投放');
+      if (snap.stepCoinsEarned > 0) {
+        this.showToast(`↩️ 已撤回并回退本步奖励 ${snap.stepCoinsEarned} 金币`);
+      } else if (preserveRainbow && !snap.currentIsRainbow) {
+        this.showToast('↩️ 已撤回，并为您保留已装填的万能彩球');
+      } else {
+        this.showToast('↩️ 已撤回上一次投放');
+      }
       return true;
     }
     return false;
@@ -1066,10 +1216,11 @@ export class GameEngine {
     this.flashColor = '#38BDF8';
     this.flashAlpha = 0.45;
     this.shakeVisualTimer = 0.18;
+    this.pendingRevive = false;
     this.phase = 'playing';
     this.adapter.playSound('revive');
     this.adapter.vibrate('heavy');
-    this.persistRunSnapshot(false);
+    this.persistRunSnapshot(true);
     this.showToast(`⏱️ 加时成功！获得 +${AD_CONFIG.blitz.overtimeSeconds} 秒冲刺时间`);
   }
 
@@ -1108,6 +1259,7 @@ export class GameEngine {
       this.spawnFloatingText(`⚡ 复活爆破 +${bonusScore}`, VIRTUAL_W * 0.5, DANGER_Y + 40, '#F59E0B', '#FFFFFF', 22);
     }
 
+    this.lastSnapshot = null;
     this.dangerTimer = 0;
     this.dangerTickPulse = 0;
     this.lastWarningBeepSec = 0;
@@ -1117,18 +1269,21 @@ export class GameEngine {
     this.flashColor = '#FEF08A';
     this.flashAlpha = 0.65;
     this.shakeVisualTimer = 0.25;
+    this.pendingRevive = false;
     this.phase = 'playing';
     this.adapter.playSound('revive');
     this.adapter.vibrate('heavy');
-    this.persistRunSnapshot(false);
+    this.persistRunSnapshot(true);
     this.showToast(`✨ 复活成功！已清除 ${toRemove.size} 个危险水果`);
   }
 
   private enterGameOver(): void {
     this.phase = 'game_over';
+    this.pendingRevive = false;
     this.dangerTimer = 0;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.clearActionConfirm();
     this.runCoinsEarned = Math.max(15, Math.floor(this.score / 25));
     this.doubleCoinsClaimed = false;
 
@@ -1218,6 +1373,7 @@ export class GameEngine {
       this.showToast(`🪙 还差 ${deficit} 金币，看广告也可免费解锁！`);
       return;
     }
+    this.lastSnapshot = null;
     this.store.unlockTheme(themeId);
     this.store.flush();
     this.renderer.resetLayerCaches();
@@ -1266,18 +1422,31 @@ export class GameEngine {
   }
 
   private persistRunSnapshot(immediate: boolean): void {
-    if (this.phase === 'game_over' || this.phase === 'resume_prompt') return;
+    if (
+      this.phase === 'game_over' ||
+      this.phase === 'resume_prompt' ||
+      (this.phase === 'skin_shop' && this.shopReturnPhase === 'game_over')
+    ) {
+      return;
+    }
     if (this.fruits.length === 0) {
       this.store.clearRunSnapshot();
       return;
     }
 
+    const isPendingRevive = this.phase === 'revive_prompt' || this.pendingRevive;
     const snap: PersistedRunSnapshot = {
       version: 1,
       savedAt: Date.now(),
       mode: this.mode,
       blitzTimeLeft: Math.round(this.blitzTimeLeft * 10) / 10,
       blitzOvertimeUsed: this.blitzOvertimeUsed,
+      pendingRevive: isPendingRevive,
+      reviveReason: isPendingRevive
+        ? this.reviveReason === 'time_up'
+          ? 'blitz_timeup'
+          : 'overflow'
+        : undefined,
       fruits: this.fruits.map((f) => ({
         level: f.level,
         isRainbow: f.isRainbow,
@@ -1360,20 +1529,17 @@ export class GameEngine {
     this.reviveSweepTimer = 0;
     this.revivePreviewClearCount = 0;
     this.hitstopTimer = 0;
-    this.blitzTimeLeft =
-      this.mode === 'blitz'
-        ? snap.blitzTimeLeft > 0
-          ? snap.blitzTimeLeft
-          : GAME_MODES.blitz.blitzSeconds
-        : 0;
+    this.blitzTimeLeft = this.mode === 'blitz' ? Math.max(0, snap.blitzTimeLeft) : 0;
     this.blitzOvertimeUsed = snap.blitzOvertimeUsed ?? 0;
-    this.reviveReason = 'overflow';
+    this.reviveReason = snap.reviveReason === 'blitz_timeup' ? 'time_up' : 'overflow';
     this.activeBannerTimer = 0;
     this.activeBannerText = '';
     this.bannerQueue = [];
     this.cancelReboundTimer = 0;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.pendingRevive = false;
+    this.clearActionConfirm();
     this.rainbowActivateTimer = 0;
     this.dropCooldown = 0;
     this.aimX = this.clampAimX(VIRTUAL_W * 0.5);
@@ -1390,6 +1556,22 @@ export class GameEngine {
     } else {
       this.tutorialStep = 0;
       this.tutorialStep2Timer = 0;
+    }
+
+    if (this.mode === 'blitz' && this.blitzTimeLeft <= 0) {
+      this.reviveSafeTimer = 0;
+      this.onBlitzTimeUp(true);
+      return;
+    }
+
+    if (snap.pendingRevive) {
+      this.reviveSafeTimer = 0;
+      if (snap.reviveReason === 'blitz_timeup') {
+        this.onBlitzTimeUp(true);
+      } else {
+        this.onOverflowTriggered(true);
+      }
+      return;
     }
 
     this.phase = 'playing';
@@ -1483,6 +1665,12 @@ export class GameEngine {
         this.undoConfirmPending = false;
       }
     }
+    if (this.actionConfirmTimer > 0) {
+      this.actionConfirmTimer = Math.max(0, this.actionConfirmTimer - dt);
+      if (this.actionConfirmTimer === 0) {
+        this.clearActionConfirm();
+      }
+    }
 
     // 平滑跳分动画
     if (this.displayScore < this.score) {
@@ -1568,6 +1756,10 @@ export class GameEngine {
         this.store.addCoins(60);
         this.store.recordWatermelon();
         this.watermelonsMerged += 1;
+        if (this.lastSnapshot) {
+          this.lastSnapshot.stepCoinsEarned += 60;
+          this.lastSnapshot.stepWatermelonsEarned += 1;
+        }
         this.flashColor = '#FEF08A';
         this.flashAlpha = 0.7;
         this.shakeVisualTimer = 0.45;
@@ -1603,6 +1795,10 @@ export class GameEngine {
       const gained = Math.round(targetDef.score * comboMul);
       this.addScore(gained);
       const discovery = this.store.recordDiscovery(theme.id, m.targetLevel);
+      if (discovery.isNew && this.lastSnapshot) {
+        this.lastSnapshot.stepDiscovered.push({ themeId: theme.id, level: m.targetLevel });
+        this.lastSnapshot.stepCoinsEarned += discovery.rewardCoins;
+      }
 
       this.spawnBurstParticles(clampedX, clampedY, targetDef.baseColor, targetDef.radius, 12 + m.targetLevel * 2);
       this.physics.applyRadialPush(this.fruits, clampedX, clampedY, targetDef.radius, 140 + m.targetLevel * 18);
@@ -1626,6 +1822,10 @@ export class GameEngine {
         this.store.addCoins(50);
         this.store.recordWatermelon();
         this.watermelonsMerged += 1;
+        if (this.lastSnapshot) {
+          this.lastSnapshot.stepCoinsEarned += 50;
+          this.lastSnapshot.stepWatermelonsEarned += 1;
+        }
         this.flashColor = '#FFFBEB';
         this.flashAlpha = 0.55;
         this.shakeVisualTimer = 0.35;
@@ -1706,44 +1906,58 @@ export class GameEngine {
     }
   }
 
-  private onOverflowTriggered(): void {
+  private onOverflowTriggered(isRestored = false): void {
     this.isDraggingDrop = false;
     this.cancelDropHover = false;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.clearActionConfirm();
     if (this.revivesUsed < AD_CONFIG.revive.maxPerRun) {
       this.reviveReason = 'overflow';
       this.revivePreviewClearCount = this.getReviveClearCandidates().length;
+      this.pendingRevive = true;
       this.phase = 'revive_prompt';
-      this.adapter.playSound('warning', 2);
-      this.adapter.vibrate('heavy');
-      this.adManager.track('revive_prompt_shown', {
-        reason: 'overflow',
-        mode: this.mode,
-        score: this.score,
-        revivesUsed: this.revivesUsed,
-      });
+      this.persistRunSnapshot(true);
+      if (isRestored) {
+        this.showToast('📂 已恢复进度，请选择是否复活');
+      } else {
+        this.adapter.playSound('warning', 2);
+        this.adapter.vibrate('heavy');
+        this.adManager.track('revive_prompt_shown', {
+          reason: 'overflow',
+          mode: this.mode,
+          score: this.score,
+          revivesUsed: this.revivesUsed,
+        });
+      }
     } else {
       this.enterGameOver();
     }
   }
 
-  private onBlitzTimeUp(): void {
+  private onBlitzTimeUp(isRestored = false): void {
     this.isDraggingDrop = false;
     this.cancelDropHover = false;
     this.undoConfirmPending = false;
     this.undoConfirmTimer = 0;
+    this.clearActionConfirm();
     if (this.blitzOvertimeUsed < AD_CONFIG.blitz.maxOvertimePerRun) {
       this.reviveReason = 'time_up';
+      this.pendingRevive = true;
       this.phase = 'revive_prompt';
-      this.adapter.playSound('warning', 2);
-      this.adapter.vibrate('heavy');
-      this.adManager.track('revive_prompt_shown', {
-        reason: 'time_up',
-        mode: this.mode,
-        score: this.score,
-        overtimeUsed: this.blitzOvertimeUsed,
-      });
+      this.persistRunSnapshot(true);
+      if (isRestored) {
+        this.showToast('📂 已恢复进度，请选择是否加时');
+      } else {
+        this.adapter.playSound('warning', 2);
+        this.adapter.vibrate('heavy');
+        this.adManager.track('revive_prompt_shown', {
+          reason: 'time_up',
+          mode: this.mode,
+          score: this.score,
+          overtimeUsed: this.blitzOvertimeUsed,
+        });
+      }
     } else {
       this.enterGameOver();
     }
@@ -1905,6 +2119,8 @@ export class GameEngine {
     s.undoConfirmScoreDiff = this.lastSnapshot
       ? Math.max(0, this.score - this.lastSnapshot.score)
       : 0;
+    s.actionConfirmActive = this.actionConfirmPending !== null;
+    s.actionConfirmText = this.actionConfirmText;
     s.rainbowActivateTimer = this.rainbowActivateTimer;
     s.skinUnlockBannerTimer = this.skinUnlockBannerTimer;
     s.skinUnlockBannerName = this.skinUnlockBannerName;
@@ -1921,7 +2137,7 @@ export class GameEngine {
     s.bannerAccent = this.activeBannerAccent;
     s.bannerTimer = this.activeBannerTimer;
     s.bannerDuration = this.activeBannerDuration;
-    s.resumeSnapshotMode = this.pendingResumeSnapshot?.mode ?? 'classic';
+    s.resumeSnapshotMode = this.pendingResumeSnapshot?.mode ?? this.mode;
     s.shopPage = this.shopPage;
     s.discoveredByTheme = save.discoveredByTheme;
     s.adLoading = this.adManager.isLoadingAd();

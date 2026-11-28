@@ -4,6 +4,7 @@ import type { IPlatformAdapter } from '../platform/types';
 import type {
   GameMode,
   PersistedFruitData,
+  PersistedReviveReason,
   PersistedRunSnapshot,
   RunPropState,
   SaveData,
@@ -334,6 +335,76 @@ export class GameStore {
     return { isNew: true, rewardCoins };
   }
 
+  public rollbackUndoRewards(params: {
+    mode: GameMode;
+    coinsToDeduct: number;
+    watermelonsToDeduct: number;
+    prevModeBestScore: number;
+    prevBestScore: number;
+    discoveredToRevert?: ReadonlyArray<{ themeId: ThemeId; level: number }>;
+  }): void {
+    let changed = false;
+    const coinsToDeduct = Number.isFinite(params.coinsToDeduct)
+      ? Math.max(0, Math.floor(params.coinsToDeduct))
+      : 0;
+    if (coinsToDeduct > 0) {
+      const nextCoins = Math.max(0, this.data.coins - coinsToDeduct);
+      if (nextCoins !== this.data.coins) {
+        this.data.coins = nextCoins;
+        changed = true;
+      }
+    }
+
+    const watermelonsToDeduct = Number.isFinite(params.watermelonsToDeduct)
+      ? Math.max(0, Math.floor(params.watermelonsToDeduct))
+      : 0;
+    if (watermelonsToDeduct > 0) {
+      const nextWatermelons = Math.max(0, this.data.totalWatermelons - watermelonsToDeduct);
+      if (nextWatermelons !== this.data.totalWatermelons) {
+        this.data.totalWatermelons = nextWatermelons;
+        changed = true;
+      }
+    }
+
+    const cleanModeBest = Number.isFinite(params.prevModeBestScore)
+      ? Math.max(0, Math.floor(params.prevModeBestScore))
+      : 0;
+    if ((this.data.bestScoreByMode[params.mode] || 0) > cleanModeBest) {
+      this.data.bestScoreByMode[params.mode] = cleanModeBest;
+      changed = true;
+    }
+
+    const cleanBest = Number.isFinite(params.prevBestScore)
+      ? Math.max(0, Math.floor(params.prevBestScore))
+      : 0;
+    if (this.data.bestScore > cleanBest) {
+      this.data.bestScore = Math.max(
+        cleanBest,
+        this.data.bestScoreByMode.classic || 0,
+        this.data.bestScoreByMode.blitz || 0,
+        this.data.bestScoreByMode.bouncy || 0,
+      );
+      changed = true;
+    }
+
+    if (params.discoveredToRevert && params.discoveredToRevert.length > 0) {
+      for (let i = 0; i < params.discoveredToRevert.length; i++) {
+        const entry = params.discoveredToRevert[i];
+        const list = this.data.discoveredByTheme[entry.themeId];
+        if (!list) continue;
+        const idx = list.indexOf(entry.level);
+        if (idx !== -1) {
+          list.splice(idx, 1);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.save();
+    }
+  }
+
   public markTutorialCompleted(): void {
     if (this.data.hasCompletedTutorial) return;
     this.data.hasCompletedTutorial = true;
@@ -449,9 +520,8 @@ export class GameStore {
       const nextLevel = Number(parsed.nextLevel);
       const maxLevelReached = Number(parsed.maxLevelReached);
 
-      const validCurrent = currentIsRainbow
-        ? currentLevel === -1
-        : Number.isInteger(currentLevel) && currentLevel >= 0 && currentLevel <= 10;
+      const validCurrent =
+        Number.isInteger(currentLevel) && currentLevel >= 0 && currentLevel <= 10;
       const validNext = Number.isInteger(nextLevel) && nextLevel >= 0 && nextLevel <= 10;
       const validMax =
         Number.isInteger(maxLevelReached) && maxLevelReached >= 0 && maxLevelReached <= 10;
@@ -485,12 +555,22 @@ export class GameStore {
             : AD_CONFIG.blitz.durationSeconds
           : 0;
 
+      const pendingRevive = Boolean(parsed.pendingRevive);
+      const rawReviveReason = parsed.reviveReason as string | undefined;
+      const reviveReason: PersistedReviveReason | undefined = pendingRevive
+        ? rawReviveReason === 'blitz_timeup' || rawReviveReason === 'time_up'
+          ? 'blitz_timeup'
+          : 'overflow'
+        : undefined;
+
       return {
         version: 1,
         savedAt,
         mode,
         blitzTimeLeft,
         blitzOvertimeUsed: sanitizeNonNegInt(parsed.blitzOvertimeUsed, 0),
+        pendingRevive,
+        reviveReason,
         fruits: cleanFruits,
         score: sanitizeNonNegInt(parsed.score, 0),
         currentLevel,

@@ -12,17 +12,10 @@
     <div id="app">
       <div id="phone-shell">
         <canvas id="game-canvas"></canvas>
-        <!-- Web 预览模式底部模拟 Banner 广告位（严格对应安全区，不遮挡道具栏） -->
-        <div id="web-banner-slot" class="hidden" aria-label="模拟 Banner 广告位"></div>
-        <!-- Web 预览模式模拟激励视频 / 插屏广告层 -->
+        <!-- Web 开发预览广告容器 -->
+        <div id="web-banner-slot" class="hidden" aria-label="广告预留容器"></div>
         <div id="web-ad-modal" class="hidden"></div>
       </div>
-
-      <!-- 商业化调试悬浮按钮 & 抽屉（仅 Web 预览环境展示，小游戏打包自动排除） -->
-      <button id="debug-toggle-btn" type="button" title="打开 IAA 商业化调试台">
-        📊 IAA 调试台
-      </button>
-      <aside id="debug-drawer" class="hidden"></aside>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
