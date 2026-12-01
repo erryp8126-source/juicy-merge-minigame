@@ -100,8 +100,16 @@ export class WebPlatformAdapter implements IPlatformAdapter {
       }
     };
 
+    const cancelActivePointer = () => {
+      if (activePointerId === null) return;
+      const prevId = activePointerId;
+      activePointerId = null;
+      releaseCapture(prevId);
+      handlers.onCancel?.();
+    };
+
     const onPointerUp = (e: PointerEvent) => {
-      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
       activePointerId = null;
       releaseCapture(e.pointerId);
       const p = toLocal(e);
@@ -109,22 +117,32 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     };
 
     const onPointerCancel = (e: PointerEvent) => {
-      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
       activePointerId = null;
       releaseCapture(e.pointerId);
       handlers.onCancel?.();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        cancelActivePointer();
+      }
     };
 
     this.canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', cancelActivePointer);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       this.canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', cancelActivePointer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }
 

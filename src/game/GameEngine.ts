@@ -54,6 +54,7 @@ export class GameEngine {
   private rafId = 0;
   private isRunning = false;
   private lastTimestamp = 0;
+  private wasPhysicsActive = false;
   private unbindInput: (() => void) | null = null;
   private unbindResize: (() => void) | null = null;
   private hidden = false;
@@ -251,6 +252,7 @@ export class GameEngine {
     });
     this.unbindHide = this.adapter.onHide(() => {
       this.hidden = true;
+      this.wasPhysicsActive = false;
       this.persistRunSnapshot(true);
       this.store.flush();
     });
@@ -267,6 +269,7 @@ export class GameEngine {
     // 展示底部安全区 Banner 广告
     this.adManager.showBanner();
     this.lastTimestamp = 0;
+    this.wasPhysicsActive = false;
     this.renderFrame();
     this.rafId = this.adapter.requestFrame(this.loop);
   }
@@ -275,6 +278,7 @@ export class GameEngine {
     this.isRunning = false;
     this.runId += 1;
     this.lastTimestamp = 0;
+    this.wasPhysicsActive = false;
     if (this.rafId) {
       this.adapter.cancelFrame(this.rafId);
       this.rafId = 0;
@@ -340,6 +344,7 @@ export class GameEngine {
 
   public startNewRun(trackEvent = true, clearSnapshot = true): void {
     this.runId += 1;
+    this.wasPhysicsActive = false;
     if (this.gameOverInterstitialTimer !== null) {
       clearTimeout(this.gameOverInterstitialTimer);
       this.gameOverInterstitialTimer = null;
@@ -649,6 +654,7 @@ export class GameEngine {
       nextLevel: this.nextLevel,
       comboCount: this.comboCount,
       comboTimer: this.comboTimer,
+      dangerTimer: this.dangerTimer,
       watermelonsMerged: this.watermelonsMerged,
       droppedLevel: this.currentLevel,
       droppedIsRainbow: this.currentIsRainbow,
@@ -1090,6 +1096,9 @@ export class GameEngine {
     }
     if (propId === 'shake') {
       this.physics.applyShakeImpulse(this.fruits);
+      this.lastSnapshot = null;
+      this.undoConfirmPending = false;
+      this.undoConfirmTimer = 0;
       this.shakeVisualTimer = 0.5;
       this.adapter.playSound('shake');
       this.adapter.vibrate('heavy');
@@ -1126,7 +1135,11 @@ export class GameEngine {
       this.watermelonsMerged = snap.watermelonsMerged;
       this.aimX = this.clampAimX(this.aimX);
       this.lastSnapshot = null;
-      this.dangerTimer = 0;
+      this.dangerTimer = Math.max(0, Math.min(DANGER_LIMIT_SEC, snap.dangerTimer));
+      this.lastWarningBeepSec =
+        this.dangerTimer >= 0.05
+          ? 4 - Math.max(1, Math.ceil(DANGER_LIMIT_SEC - this.dangerTimer))
+          : 0;
 
       if (
         snap.stepCoinsEarned > 0 ||
@@ -1167,6 +1180,9 @@ export class GameEngine {
 
     this.props.hammer.freeLeft = Math.max(0, this.props.hammer.freeLeft - 1);
     this.fruits.splice(idx, 1);
+    this.lastSnapshot = null;
+    this.undoConfirmPending = false;
+    this.undoConfirmTimer = 0;
     this.phase = 'playing';
     this.dangerTimer = 0;
 
@@ -1597,6 +1613,7 @@ export class GameEngine {
     });
 
     this.mode = snap.mode ?? 'classic';
+    this.wasPhysicsActive = false;
     this.renderer.resetLayerCaches(this.store.getData().activeTheme);
     this.score = snap.score;
     this.displayScore = snap.score;
@@ -1622,7 +1639,10 @@ export class GameEngine {
     this.comboTimer = 0;
     this.dangerTimer = snap.dangerTimer;
     this.dangerTickPulse = 0;
-    this.lastWarningBeepSec = snap.dangerTimer >= 0.05 ? 4 - Math.ceil(DANGER_LIMIT_SEC - snap.dangerTimer) : 0;
+    this.lastWarningBeepSec =
+      snap.dangerTimer >= 0.05
+        ? 4 - Math.max(1, Math.ceil(DANGER_LIMIT_SEC - snap.dangerTimer))
+        : 0;
     this.reviveSafeTimer = snap.dangerTimer > 0 ? 0 : snap.reviveSafeTimer;
     this.reviveSweepTimer = 0;
     this.revivePreviewClearCount = 0;
@@ -1714,15 +1734,24 @@ export class GameEngine {
   private loop = (_timestamp?: number): void => {
     if (!this.isRunning) return;
     const now = getMonotonicNow();
-    const rawDt = this.lastTimestamp > 0 ? (now - this.lastTimestamp) / 1000 : 1 / 60;
+    const prevTimestamp = this.lastTimestamp;
+    const frameStart =
+      prevTimestamp > 0 ? Math.max(prevTimestamp, this.adManager.getLastModalAdEndTime()) : 0;
+    const rawDt = frameStart > 0 ? (now - frameStart) / 1000 : 1 / 60;
     this.lastTimestamp = now;
     const dt =
       !Number.isFinite(rawDt) || rawDt <= 0 || rawDt > 1
         ? 1 / 60
         : Math.min(0.05, Math.max(0.001, rawDt));
+    const activeSeconds =
+      !Number.isFinite(rawDt) || rawDt <= 0
+        ? 0
+        : rawDt > 1
+          ? dt
+          : Math.min(0.25, rawDt);
 
     try {
-      if (!this.hidden) this.update(dt, Number.isFinite(rawDt) ? Math.max(0, rawDt) : 0);
+      if (!this.hidden) this.update(dt, activeSeconds);
       this.renderFrame();
     } catch (err) {
       console.error('[GameEngine] frame loop error:', err);
@@ -1786,11 +1815,16 @@ export class GameEngine {
 
     // 非活跃弹窗暂停物理演进（保证玩家看广告或选道具时不会莫名其妙超时失败！）
     const physicsActive = this.phase === 'playing' && !this.adManager.isBusy();
-    if (!physicsActive) return;
+    if (!physicsActive) {
+      this.wasPhysicsActive = false;
+      return;
+    }
+    const blitzStep = this.wasPhysicsActive ? activeSeconds : 0;
+    this.wasPhysicsActive = true;
 
-    if (this.mode === 'blitz' && this.blitzTimeLeft > 0) {
+    if (this.mode === 'blitz' && this.blitzTimeLeft > 0 && blitzStep > 0) {
       const prevSec = Math.ceil(this.blitzTimeLeft);
-      this.blitzTimeLeft = Math.max(0, this.blitzTimeLeft - activeSeconds);
+      this.blitzTimeLeft = Math.max(0, this.blitzTimeLeft - blitzStep);
       const nextSec = Math.ceil(this.blitzTimeLeft);
       if (this.blitzTimeLeft === 0) {
         this.onBlitzTimeUp();

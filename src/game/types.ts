@@ -135,6 +135,7 @@ export interface BoardSnapshot {
   nextLevel: number;
   comboCount: number;
   comboTimer: number;
+  dangerTimer: number;
   watermelonsMerged: number;
   droppedLevel: number;
   droppedIsRainbow: boolean;

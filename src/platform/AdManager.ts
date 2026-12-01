@@ -1,4 +1,5 @@
 import { AD_CONFIG, type RewardedAdScene } from '../config/adConfig';
+import { getMonotonicNow } from './types';
 import type {
   AdMetricsSnapshot,
   AnalyticsEvent,
@@ -18,6 +19,7 @@ const AD_STATE_STORAGE_KEY = 'juicy_merge_ad_state_v1';
 export class AdManager {
   private readonly adapter: IPlatformAdapter;
   private isShowingModalAd = false;
+  private modalAdEndedAt = 0;
   private loadingRewardedAd = false;
   private lastRewardRequestAt = 0;
   private lastRewardCompletedAt = 0;
@@ -61,6 +63,15 @@ export class AdManager {
     } catch {
       // ignore storage errors
     }
+  }
+
+  public getLastModalAdEndTime(): number {
+    return this.modalAdEndedAt;
+  }
+
+  private finishModalAd(): void {
+    this.modalAdEndedAt = getMonotonicNow();
+    this.isShowingModalAd = false;
   }
 
   public isBusy(): boolean {
@@ -168,7 +179,7 @@ export class AdManager {
       };
     } finally {
       this.loadingRewardedAd = false;
-      this.isShowingModalAd = false;
+      this.finishModalAd();
     }
   }
 
@@ -241,7 +252,7 @@ export class AdManager {
       this.emitMetrics();
       return { shown: false, reason: 'load_failed' };
     } finally {
-      this.isShowingModalAd = false;
+      this.finishModalAd();
     }
   }
 
@@ -264,7 +275,7 @@ export class AdManager {
       this.emitMetrics();
       return { shown: false, reason: 'load_failed' };
     } finally {
-      this.isShowingModalAd = false;
+      this.finishModalAd();
     }
   }
 

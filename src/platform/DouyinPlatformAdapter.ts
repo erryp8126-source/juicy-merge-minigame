@@ -22,6 +22,7 @@ function isPlaceholderId(adUnitId: string): boolean {
 
 const REWARDED_AD_LOAD_TIMEOUT_MS = 18_000;
 const INTERSTITIAL_LOAD_TIMEOUT_MS = 10_000;
+const AD_ONSHOW_CLOSE_FALLBACK_MS = 2500;
 
 /**
  * 抖音小游戏适配层（tt API）
@@ -53,6 +54,11 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   private interstitialErrorHandler: (() => void) | null = null;
   private pendingInterstitialFinish: ((res: InterstitialResult) => void) | null = null;
   private isRetryingInterstitial = false;
+  private rewardedAdShown = false;
+  private interstitialAdShown = false;
+  private adCloseFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private adLifecycleShowHandler: (() => void) | null = null;
+  private adLifecycleHideHandler: (() => void) | null = null;
 
   constructor() {
     this.canvas = tt.createCanvas();
@@ -61,6 +67,46 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
       tt.showShareMenu({ withShareTicket: false });
     }
     this.initRewardedVideoSingleton();
+    this.bindAdLifecycleWatchers();
+  }
+
+  private clearAdCloseFallbackTimer(): void {
+    if (this.adCloseFallbackTimer !== null) {
+      clearTimeout(this.adCloseFallbackTimer);
+      this.adCloseFallbackTimer = null;
+    }
+  }
+
+  private bindAdLifecycleWatchers(): void {
+    this.adLifecycleHideHandler = () => {
+      this.clearAdCloseFallbackTimer();
+    };
+    this.adLifecycleShowHandler = () => {
+      if (this.destroyed) return;
+      const hasPendingReward = this.rewardedAdShown && Boolean(this.pendingRewardFinish);
+      const hasPendingInterstitial =
+        this.interstitialAdShown && Boolean(this.pendingInterstitialFinish);
+      if (!hasPendingReward && !hasPendingInterstitial) return;
+      this.clearAdCloseFallbackTimer();
+      this.adCloseFallbackTimer = setTimeout(() => {
+        this.adCloseFallbackTimer = null;
+        if (this.destroyed) return;
+        if (this.interstitialAdShown && this.pendingInterstitialFinish) {
+          this.pendingInterstitialFinish({ shown: true, reason: 'shown' });
+        }
+        if (this.rewardedAdShown && this.pendingRewardFinish) {
+          const scene = this.activeRewardScene || 'revive';
+          this.pendingRewardFinish({
+            rewarded: false,
+            reason: 'abandoned',
+            scene,
+            message: '广告状态异常，请稍后重试',
+          });
+        }
+      }, AD_ONSHOW_CLOSE_FALLBACK_MS);
+    };
+    tt.onHide?.(this.adLifecycleHideHandler);
+    tt.onShow?.(this.adLifecycleShowHandler);
   }
 
   public getCanvas(): HTMLCanvasElement {
@@ -114,18 +160,21 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   }
 
   public bindPointerEvents(handlers: PointerHandlers): () => void {
-    const { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel } = createTouchHandlers(handlers);
+    const { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, reset } =
+      createTouchHandlers(handlers);
 
     tt.onTouchStart(onTouchStart);
     tt.onTouchMove(onTouchMove);
     tt.onTouchEnd(onTouchEnd);
     tt.onTouchCancel(onTouchCancel);
+    tt.onHide?.(reset);
 
     return () => {
       tt.offTouchStart?.(onTouchStart);
       tt.offTouchMove?.(onTouchMove);
       tt.offTouchEnd?.(onTouchEnd);
       tt.offTouchCancel?.(onTouchCancel);
+      tt.offHide?.(reset);
     };
   }
 
@@ -350,10 +399,12 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
         if (settled) return;
         settled = true;
         clearLoadTimer();
+        this.clearAdCloseFallbackTimer();
         if (this.pendingRewardFinish === finish) {
           this.pendingRewardFinish = null;
           this.activeRewardScene = null;
           this.isRetryingRewarded = false;
+          this.rewardedAdShown = false;
           this.lastRewardErrorCode = null;
         }
         resolve(res);
@@ -362,6 +413,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
       this.pendingRewardFinish = finish;
       this.activeRewardScene = scene;
       this.isRetryingRewarded = true;
+      this.rewardedAdShown = false;
       this.lastRewardErrorCode = null;
 
       loadTimer = setTimeout(() => {
@@ -410,6 +462,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
           if (settled || this.pendingRewardFinish !== finish) return;
           clearLoadTimer();
           this.isRetryingRewarded = false;
+          this.rewardedAdShown = true;
         })
         .catch((err: any) => {
           const code = err?.errCode ?? this.lastRewardErrorCode ?? 'ERR';
@@ -530,15 +583,18 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
         if (settled) return;
         settled = true;
         clearLoadTimer();
+        this.clearAdCloseFallbackTimer();
         if (this.pendingInterstitialFinish === finish) {
           this.pendingInterstitialFinish = null;
           this.isRetryingInterstitial = false;
+          this.interstitialAdShown = false;
         }
         resolve(res);
       };
 
       this.pendingInterstitialFinish = finish;
       this.isRetryingInterstitial = true;
+      this.interstitialAdShown = false;
 
       loadTimer = setTimeout(() => {
         finish({ shown: false, reason: 'load_failed' });
@@ -583,6 +639,8 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
           this.isRetryingInterstitial = false;
           if (typeof this.interstitialAd?.onClose !== 'function') {
             finish({ shown: true, reason: 'shown' });
+          } else {
+            this.interstitialAdShown = true;
           }
         })
         .catch(() => {
@@ -613,8 +671,19 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     if (this.pendingInterstitialFinish) {
       this.pendingInterstitialFinish({ shown: false, reason: 'load_failed' });
     }
+    this.clearAdCloseFallbackTimer();
+    if (this.adLifecycleShowHandler) {
+      tt.offShow?.(this.adLifecycleShowHandler);
+      this.adLifecycleShowHandler = null;
+    }
+    if (this.adLifecycleHideHandler) {
+      tt.offHide?.(this.adLifecycleHideHandler);
+      this.adLifecycleHideHandler = null;
+    }
     this.isRetryingRewarded = false;
     this.isRetryingInterstitial = false;
+    this.rewardedAdShown = false;
+    this.interstitialAdShown = false;
     this.lastRewardErrorCode = null;
     this.bannerHeight = 0;
     this.bannerVisible = false;

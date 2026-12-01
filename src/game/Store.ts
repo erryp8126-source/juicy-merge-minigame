@@ -207,9 +207,9 @@ export class GameStore {
       this.saveTimer = null;
     }
     if (this.dirty) {
-      this.dirty = false;
       try {
         this.adapter.setStorageItem(STORAGE_KEY, JSON.stringify(this.data));
+        this.dirty = false;
       } catch {
         // ignore storage write errors
       }
