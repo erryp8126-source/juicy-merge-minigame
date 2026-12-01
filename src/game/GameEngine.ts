@@ -963,8 +963,12 @@ export class GameEngine {
         // 锤子进入选目标模式，实际砸碎时才扣除 freeLeft
         this.phase = 'hammer_target';
         if (this.tutorialStep === 3) this.completeTutorial();
-      } else if (this.activateInstantProp(propId)) {
+      } else {
         pState.freeLeft -= 1;
+        if (!this.activateInstantProp(propId)) {
+          pState.freeLeft += 1;
+          return;
+        }
         if (this.tutorialStep === 3) this.completeTutorial();
       }
       return;
@@ -1540,7 +1544,8 @@ export class GameEngine {
     ) {
       return;
     }
-    if (this.fruits.length === 0) {
+    if (this.fruits.length === 0 && this.runDropsCount === 0 &&
+        !this.currentIsRainbow && this.mode !== 'blitz') {
       this.store.clearRunSnapshot();
       return;
     }
@@ -1743,12 +1748,7 @@ export class GameEngine {
       !Number.isFinite(rawDt) || rawDt <= 0 || rawDt > 1
         ? 1 / 60
         : Math.min(0.05, Math.max(0.001, rawDt));
-    const activeSeconds =
-      !Number.isFinite(rawDt) || rawDt <= 0
-        ? 0
-        : rawDt > 1
-          ? dt
-          : Math.min(0.25, rawDt);
+    const activeSeconds = Number.isFinite(rawDt) ? Math.max(0, rawDt) : 0;
 
     try {
       if (!this.hidden) this.update(dt, activeSeconds);

@@ -54,7 +54,6 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
   private interstitialErrorHandler: (() => void) | null = null;
   private pendingInterstitialFinish: ((res: InterstitialResult) => void) | null = null;
   private isRetryingInterstitial = false;
-  private rewardedAdShown = false;
   private interstitialAdShown = false;
   private adCloseFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private adLifecycleShowHandler: (() => void) | null = null;
@@ -82,26 +81,14 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
       this.clearAdCloseFallbackTimer();
     };
     this.adLifecycleShowHandler = () => {
-      if (this.destroyed) return;
-      const hasPendingReward = this.rewardedAdShown && Boolean(this.pendingRewardFinish);
-      const hasPendingInterstitial =
-        this.interstitialAdShown && Boolean(this.pendingInterstitialFinish);
-      if (!hasPendingReward && !hasPendingInterstitial) return;
+      // A rewarded video can still be playing when the app returns to the foreground.
+      if (this.destroyed || !this.interstitialAdShown || !this.pendingInterstitialFinish) return;
       this.clearAdCloseFallbackTimer();
       this.adCloseFallbackTimer = setTimeout(() => {
         this.adCloseFallbackTimer = null;
         if (this.destroyed) return;
         if (this.interstitialAdShown && this.pendingInterstitialFinish) {
           this.pendingInterstitialFinish({ shown: true, reason: 'shown' });
-        }
-        if (this.rewardedAdShown && this.pendingRewardFinish) {
-          const scene = this.activeRewardScene || 'revive';
-          this.pendingRewardFinish({
-            rewarded: false,
-            reason: 'abandoned',
-            scene,
-            message: '广告状态异常，请稍后重试',
-          });
         }
       }, AD_ONSHOW_CLOSE_FALLBACK_MS);
     };
@@ -377,12 +364,10 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
         if (settled) return;
         settled = true;
         clearLoadTimer();
-        this.clearAdCloseFallbackTimer();
         if (this.pendingRewardFinish === finish) {
           this.pendingRewardFinish = null;
           this.activeRewardScene = null;
           this.isRetryingRewarded = false;
-          this.rewardedAdShown = false;
           this.lastRewardErrorCode = null;
         }
         resolve(res);
@@ -391,7 +376,6 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
       this.pendingRewardFinish = finish;
       this.activeRewardScene = scene;
       this.isRetryingRewarded = true;
-      this.rewardedAdShown = false;
       this.lastRewardErrorCode = null;
 
       loadTimer = setTimeout(() => {
@@ -440,7 +424,6 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
           if (settled || this.pendingRewardFinish !== finish) return;
           clearLoadTimer();
           this.isRetryingRewarded = false;
-          this.rewardedAdShown = true;
         })
         .catch((err: any) => {
           const code = err?.errCode ?? this.lastRewardErrorCode ?? 'ERR';
@@ -660,7 +643,6 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
     }
     this.isRetryingRewarded = false;
     this.isRetryingInterstitial = false;
-    this.rewardedAdShown = false;
     this.interstitialAdShown = false;
     this.lastRewardErrorCode = null;
     this.bannerHeight = 0;

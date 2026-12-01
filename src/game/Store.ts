@@ -466,7 +466,7 @@ export class GameStore {
         this.clearRunSnapshot();
         return null;
       }
-      if (parsed.fruits.length === 0 || parsed.fruits.length > 140) {
+      if (parsed.fruits.length > 140) {
         this.clearRunSnapshot();
         return null;
       }
