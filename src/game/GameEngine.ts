@@ -161,6 +161,7 @@ export class GameEngine {
       bestScore: save.bestScore,
       isNewBest: this.isNewBest,
       coins: save.coins,
+      undoAvailableCoins: save.coins,
       muted: save.muted,
       fruits: this.fruits,
       particles: this.particles,
@@ -739,7 +740,7 @@ export class GameEngine {
       return;
     }
     if (id === 'hud_restart') {
-      if (this.fruits.length > 0 && this.score > 0 && this.phase === 'playing') {
+      if (this.fruits.length > 0 && this.phase === 'playing') {
         if (this.actionConfirmPending?.kind === 'restart') {
           this.clearActionConfirm();
           this.startNewRun(true);
@@ -855,7 +856,7 @@ export class GameEngine {
         this.clearActionConfirm();
         return;
       }
-      if (this.fruits.length > 0 && this.score > 0 && this.phase === 'playing') {
+      if (this.fruits.length > 0 && this.phase === 'playing') {
         if (
           this.actionConfirmPending?.kind === 'switch_mode' &&
           this.actionConfirmPending.mode === targetMode
@@ -1026,6 +1027,10 @@ export class GameEngine {
     }
   }
 
+  private undoAvailableCoins(): number {
+    return Math.max(0, this.store.getData().coins - (this.lastSnapshot?.stepCoinsEarned ?? 0));
+  }
+
   private acquirePropViaCoins(propId: PropType): void {
     if (propId === 'rainbow' && this.currentIsRainbow) {
       this.pendingPropModal = null;
@@ -1035,6 +1040,10 @@ export class GameEngine {
     }
 
     const rule = AD_CONFIG.props[propId];
+    if (propId === 'undo' && this.undoAvailableCoins() < rule.coinCost) {
+      this.showToast('撤回需使用本步奖励以外的金币');
+      return;
+    }
     if (!this.store.spendCoins(rule.coinCost)) {
       this.showToast('金币不足，可以看视频免费使用哦！');
       return;
@@ -1109,6 +1118,7 @@ export class GameEngine {
       this.isNewBest = snap.prevIsNewBest;
       this.maxLevelReached = snap.maxLevelReached;
       this.currentLevel = snap.currentLevel;
+      if (preserveRainbow && snap.currentIsRainbow) this.props.rainbow.freeLeft += 1;
       this.currentIsRainbow = preserveRainbow || snap.currentIsRainbow;
       this.nextLevel = snap.nextLevel;
       this.comboCount = snap.comboCount;
@@ -1613,7 +1623,7 @@ export class GameEngine {
     this.dangerTimer = snap.dangerTimer;
     this.dangerTickPulse = 0;
     this.lastWarningBeepSec = snap.dangerTimer >= 0.05 ? 4 - Math.ceil(DANGER_LIMIT_SEC - snap.dangerTimer) : 0;
-    this.reviveSafeTimer = snap.reviveSafeTimer;
+    this.reviveSafeTimer = snap.dangerTimer > 0 ? 0 : snap.reviveSafeTimer;
     this.reviveSweepTimer = 0;
     this.revivePreviewClearCount = 0;
     this.hitstopTimer = 0;
@@ -2179,6 +2189,7 @@ export class GameEngine {
     s.bestScore = save.bestScoreByMode[this.mode] ?? save.bestScore;
     s.isNewBest = this.isNewBest;
     s.coins = save.coins;
+    s.undoAvailableCoins = this.undoAvailableCoins();
     s.muted = save.muted;
     s.fruits = this.fruits;
     s.particles = this.particles;

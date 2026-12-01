@@ -1,3 +1,4 @@
+import { createTouchHandlers } from './touchHandlers';
 import { AD_CONFIG, type RewardedAdScene } from '../config/adConfig';
 import { MiniGameAudioPool } from './MiniGameAudioPool';
 import {
@@ -115,21 +116,7 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
   }
 
   public bindPointerEvents(handlers: PointerHandlers): () => void {
-    const onTouchStart = (e: any) => {
-      const t = e.changedTouches?.[0] || e.touches?.[0];
-      if (t) handlers.onDown(t.clientX, t.clientY);
-    };
-    const onTouchMove = (e: any) => {
-      const t = e.changedTouches?.[0] || e.touches?.[0];
-      if (t) handlers.onMove(t.clientX, t.clientY);
-    };
-    const onTouchEnd = (e: any) => {
-      const t = e.changedTouches?.[0];
-      if (t) handlers.onUp(t.clientX, t.clientY);
-    };
-    const onTouchCancel = () => {
-      handlers.onCancel?.();
-    };
+    const { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel } = createTouchHandlers(handlers);
 
     wx.onTouchStart(onTouchStart);
     wx.onTouchMove(onTouchMove);

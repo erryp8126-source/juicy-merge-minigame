@@ -229,6 +229,7 @@ export interface GameRenderState {
   bestScore: number;
   isNewBest: boolean;
   coins: number;
+  undoAvailableCoins: number;
   muted: boolean;
   fruits: FruitBody[];
   particles: Particle[];

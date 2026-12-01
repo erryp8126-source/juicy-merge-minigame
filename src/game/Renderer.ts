@@ -2847,7 +2847,8 @@ export class GameRenderer {
     const pState = state.props[propId];
     const adRemain = Math.max(0, rule.maxAdUsesPerRun - pState.adUsed);
     const canUseAd = adRemain > 0;
-    const canAfford = state.coins >= rule.coinCost;
+    const availableCoins = propId === 'undo' ? state.undoAvailableCoins : state.coins;
+    const canAfford = availableCoins >= rule.coinCost;
 
     const mx = 42;
     const my = 205;
@@ -2896,7 +2897,7 @@ export class GameRenderer {
       46,
       canAfford ? '#F59E0B' : '#E2E8F0',
       canAfford ? '#FFFFFF' : '#94A3B8',
-      `🪙 消耗 ${rule.coinCost} 金币使用（当前 ${state.coins}）`,
+      `🪙 消耗 ${rule.coinCost} 金币使用（可用 ${availableCoins}）`,
       13,
     );
     this.registerButton('prop_modal_coin', btnX, coinBtnY, btnW, 46, !canAfford);
