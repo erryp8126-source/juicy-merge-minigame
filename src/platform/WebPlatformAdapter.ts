@@ -133,6 +133,18 @@ export class WebPlatformAdapter implements IPlatformAdapter {
     return () => window.removeEventListener('resize', callback);
   }
 
+  public onShow(callback: () => void): () => void {
+    const visible = () => {
+      if (document.visibilityState === 'visible') callback();
+    };
+    document.addEventListener('visibilitychange', visible);
+    window.addEventListener('pageshow', visible);
+    return () => {
+      document.removeEventListener('visibilitychange', visible);
+      window.removeEventListener('pageshow', visible);
+    };
+  }
+
   public onHide(callback: () => void): () => void {
     const onVisChange = () => {
       if (document.visibilityState === 'hidden') {
@@ -182,11 +194,7 @@ export class WebPlatformAdapter implements IPlatformAdapter {
   }
 
   public setStorageItem(key: string, value: string): void {
-    try {
-      window.localStorage.setItem(key, value);
-    } catch {
-      // ignore storage errors
-    }
+    window.localStorage.setItem(key, value);
   }
 
   public removeStorageItem(key: string): void {

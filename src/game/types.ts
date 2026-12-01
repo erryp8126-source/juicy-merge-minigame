@@ -160,6 +160,8 @@ export interface PersistedRunSnapshot {
   version: number;
   savedAt: number;
   mode: GameMode;
+  dangerTimer: number;
+  reviveSafeTimer: number;
   blitzTimeLeft: number;
   blitzOvertimeUsed: number;
   pendingRevive?: boolean;

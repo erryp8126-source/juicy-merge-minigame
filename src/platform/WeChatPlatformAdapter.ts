@@ -169,6 +169,11 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
     }
   }
 
+  public onShow(callback: () => void): () => void {
+    wx.onShow?.(callback);
+    return () => wx.offShow?.(callback);
+  }
+
   public onHide(callback: () => void): () => void {
     if (typeof wx.onHide !== 'function') return () => {};
     wx.onHide(callback);
@@ -212,11 +217,7 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
   }
 
   public setStorageItem(key: string, value: string): void {
-    try {
-      wx.setStorageSync(key, value);
-    } catch {
-      // ignore storage quota errors
-    }
+    wx.setStorageSync(key, value);
   }
 
   public removeStorageItem(key: string): void {

@@ -56,6 +56,8 @@ export class GameEngine {
   private lastTimestamp = 0;
   private unbindInput: (() => void) | null = null;
   private unbindResize: (() => void) | null = null;
+  private hidden = false;
+  private unbindShow: (() => void) | null = null;
   private unbindHide: (() => void) | null = null;
   private gameOverInterstitialTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -241,7 +243,13 @@ export class GameEngine {
     this.isRunning = true;
 
     this.unbindResize = this.adapter.onResize(() => this.handleResize());
+    this.hidden = false;
+    this.unbindShow = this.adapter.onShow(() => {
+      this.hidden = false;
+      this.lastTimestamp = getMonotonicNow();
+    });
     this.unbindHide = this.adapter.onHide(() => {
+      this.hidden = true;
       this.persistRunSnapshot(true);
       this.store.flush();
     });
@@ -278,6 +286,8 @@ export class GameEngine {
     this.unbindInput = null;
     this.unbindResize?.();
     this.unbindResize = null;
+    this.unbindShow?.();
+    this.unbindShow = null;
     this.unbindHide?.();
     this.unbindHide = null;
     this.persistRunSnapshot(true);
@@ -1514,6 +1524,8 @@ export class GameEngine {
       version: 1,
       savedAt: Date.now(),
       mode: this.mode,
+      dangerTimer: this.dangerTimer,
+      reviveSafeTimer: this.reviveSafeTimer,
       blitzTimeLeft: Math.round(this.blitzTimeLeft * 10) / 10,
       blitzOvertimeUsed: this.blitzOvertimeUsed,
       pendingRevive: isPendingRevive,
@@ -1598,10 +1610,10 @@ export class GameEngine {
 
     this.comboCount = 0;
     this.comboTimer = 0;
-    this.dangerTimer = 0;
+    this.dangerTimer = snap.dangerTimer;
     this.dangerTickPulse = 0;
-    this.lastWarningBeepSec = 0;
-    this.reviveSafeTimer = 1.2;
+    this.lastWarningBeepSec = snap.dangerTimer >= 0.05 ? 4 - Math.ceil(DANGER_LIMIT_SEC - snap.dangerTimer) : 0;
+    this.reviveSafeTimer = snap.reviveSafeTimer;
     this.reviveSweepTimer = 0;
     this.revivePreviewClearCount = 0;
     this.hitstopTimer = 0;
@@ -1700,7 +1712,7 @@ export class GameEngine {
         : Math.min(0.05, Math.max(0.001, rawDt));
 
     try {
-      this.update(dt);
+      if (!this.hidden) this.update(dt, Number.isFinite(rawDt) ? Math.max(0, rawDt) : 0);
       this.renderFrame();
     } catch (err) {
       console.error('[GameEngine] frame loop error:', err);
@@ -1711,7 +1723,7 @@ export class GameEngine {
     }
   };
 
-  private update(dt: number): void {
+  private update(dt: number, activeSeconds: number): void {
     this.elapsed += dt;
     if (this.toastTimer > 0) this.toastTimer = Math.max(0, this.toastTimer - dt);
     if (this.flashAlpha > 0) this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.8);
@@ -1766,6 +1778,19 @@ export class GameEngine {
     const physicsActive = this.phase === 'playing' && !this.adManager.isBusy();
     if (!physicsActive) return;
 
+    if (this.mode === 'blitz' && this.blitzTimeLeft > 0) {
+      const prevSec = Math.ceil(this.blitzTimeLeft);
+      this.blitzTimeLeft = Math.max(0, this.blitzTimeLeft - activeSeconds);
+      const nextSec = Math.ceil(this.blitzTimeLeft);
+      if (this.blitzTimeLeft === 0) {
+        this.onBlitzTimeUp();
+        return;
+      }
+      if (nextSec < prevSec && nextSec >= 1 && nextSec <= 5) {
+        this.adapter.playSound('warning', Math.min(2, 5 - nextSec));
+      }
+    }
+
     if (this.tutorialStep === 2 && this.tutorialStep2Timer > 0) {
       this.tutorialStep2Timer = Math.max(0, this.tutorialStep2Timer - dt);
       if (this.tutorialStep2Timer === 0) {
@@ -1784,19 +1809,6 @@ export class GameEngine {
     if (this.comboTimer > 0) {
       this.comboTimer = Math.max(0, this.comboTimer - dt);
       if (this.comboTimer === 0) this.comboCount = 0;
-    }
-
-    if (this.mode === 'blitz' && this.blitzTimeLeft > 0) {
-      const prevSec = Math.ceil(this.blitzTimeLeft);
-      this.blitzTimeLeft = Math.max(0, this.blitzTimeLeft - dt);
-      const nextSec = Math.ceil(this.blitzTimeLeft);
-      if (this.blitzTimeLeft === 0) {
-        this.onBlitzTimeUp();
-        return;
-      }
-      if (nextSec < prevSec && nextSec >= 1 && nextSec <= 5) {
-        this.adapter.playSound('warning', Math.min(2, 5 - nextSec));
-      }
     }
 
     const merges = this.physics.step(this.fruits, dt, this.mode);

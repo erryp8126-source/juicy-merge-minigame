@@ -1,3 +1,4 @@
+import { DANGER_LIMIT_SEC } from './types';
 import { AD_CONFIG, type PropType } from '../config/adConfig';
 import { DISCOVERY_REWARD_COINS, THEME_IDS, type ThemeId } from '../config/themes';
 import type { IPlatformAdapter } from '../platform/types';
@@ -415,17 +416,11 @@ export class GameStore {
   }
 
   public saveRunSnapshot(snapshot: PersistedRunSnapshot, immediate = false): void {
+    this.pendingRunSnapshot = snapshot;
     if (immediate) {
-      if (this.runSnapshotTimer !== null) {
-        clearTimeout(this.runSnapshotTimer);
-        this.runSnapshotTimer = null;
-      }
-      this.pendingRunSnapshot = null;
-      this.writeRunSnapshotSync(snapshot);
+      this.flushRunSnapshot();
       return;
     }
-
-    this.pendingRunSnapshot = snapshot;
     if (this.runSnapshotTimer === null) {
       this.runSnapshotTimer = setTimeout(() => {
         this.runSnapshotTimer = null;
@@ -440,16 +435,11 @@ export class GameStore {
       this.runSnapshotTimer = null;
     }
     if (!this.pendingRunSnapshot) return;
-    const snap = this.pendingRunSnapshot;
-    this.pendingRunSnapshot = null;
-    this.writeRunSnapshotSync(snap);
-  }
-
-  private writeRunSnapshotSync(snapshot: PersistedRunSnapshot): void {
     try {
-      this.adapter.setStorageItem(RUN_SNAPSHOT_KEY, JSON.stringify(snapshot));
+      this.adapter.setStorageItem(RUN_SNAPSHOT_KEY, JSON.stringify(this.pendingRunSnapshot));
+      this.pendingRunSnapshot = null;
     } catch {
-      // ignore storage write errors
+      // Keep the latest snapshot for the next flush.
     }
   }
 
@@ -579,6 +569,8 @@ export class GameStore {
         version: 1,
         savedAt,
         mode,
+        dangerTimer: Math.min(DANGER_LIMIT_SEC, Math.max(0, Number(parsed.dangerTimer) || 0)),
+        reviveSafeTimer: Math.min(AD_CONFIG.revive.safeSeconds, Math.max(0, Number(parsed.reviveSafeTimer ?? 1.2) || 0)),
         blitzTimeLeft,
         blitzOvertimeUsed: sanitizeNonNegInt(parsed.blitzOvertimeUsed, 0),
         pendingRevive,

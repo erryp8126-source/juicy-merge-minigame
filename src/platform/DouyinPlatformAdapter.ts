@@ -167,6 +167,11 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
     }
   }
 
+  public onShow(callback: () => void): () => void {
+    tt.onShow?.(callback);
+    return () => tt.offShow?.(callback);
+  }
+
   public onHide(callback: () => void): () => void {
     if (typeof tt.onHide !== 'function') return () => {};
     tt.onHide(callback);
@@ -210,11 +215,7 @@ export class DouyinPlatformAdapter implements IPlatformAdapter {
   }
 
   public setStorageItem(key: string, value: string): void {
-    try {
-      tt.setStorageSync(key, value);
-    } catch {
-      // ignore storage errors
-    }
+    tt.setStorageSync(key, value);
   }
 
   public removeStorageItem(key: string): void {

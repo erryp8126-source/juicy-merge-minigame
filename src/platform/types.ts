@@ -74,6 +74,7 @@ export interface IPlatformAdapter {
   getSafeAreaInsets(): SafeAreaInsets;
   bindPointerEvents(handlers: PointerHandlers): () => void;
   onResize(callback: () => void): () => void;
+  onShow(callback: () => void): () => void;
   onHide(callback: () => void): () => void;
   requestFrame(callback: (timestamp: number) => void): number;
   cancelFrame(id: number): void;
