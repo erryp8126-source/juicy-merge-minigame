@@ -21,6 +21,7 @@ function isPlaceholderId(adUnitId: string): boolean {
 }
 
 const REWARDED_AD_LOAD_TIMEOUT_MS = 18_000;
+const REWARDED_AD_SHOW_TIMEOUT_MS = 180_000;
 const INTERSTITIAL_LOAD_TIMEOUT_MS = 10_000;
 const AD_ONSHOW_CLOSE_FALLBACK_MS = 2500;
 
@@ -352,6 +353,7 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
     return new Promise((resolve) => {
       let settled = false;
       let loadTimer: ReturnType<typeof setTimeout> | null = null;
+      let showTimer: ReturnType<typeof setTimeout> | null = null;
 
       const clearLoadTimer = () => {
         if (loadTimer !== null) {
@@ -360,10 +362,18 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
         }
       };
 
+      const clearShowTimer = () => {
+        if (showTimer !== null) {
+          clearTimeout(showTimer);
+          showTimer = null;
+        }
+      };
+
       const finish = (res: RewardedAdResult) => {
         if (settled) return;
         settled = true;
         clearLoadTimer();
+        clearShowTimer();
         if (this.pendingRewardFinish === finish) {
           this.pendingRewardFinish = null;
           this.activeRewardScene = null;
@@ -424,6 +434,15 @@ export class WeChatPlatformAdapter implements IPlatformAdapter {
           if (settled || this.pendingRewardFinish !== finish) return;
           clearLoadTimer();
           this.isRetryingRewarded = false;
+          clearShowTimer();
+          showTimer = setTimeout(() => {
+            finish({
+              rewarded: false,
+              reason: 'abandoned',
+              scene,
+              message: '广告状态异常，请稍后重试',
+            });
+          }, REWARDED_AD_SHOW_TIMEOUT_MS);
         })
         .catch((err: any) => {
           const code = err?.errCode ?? this.lastRewardErrorCode ?? 'ERR';

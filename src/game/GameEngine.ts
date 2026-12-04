@@ -746,7 +746,7 @@ export class GameEngine {
       return;
     }
     if (id === 'hud_restart') {
-      if (this.fruits.length > 0 && this.phase === 'playing') {
+      if ((this.fruits.length > 0 || this.currentIsRainbow) && this.phase === 'playing') {
         if (this.actionConfirmPending?.kind === 'restart') {
           this.clearActionConfirm();
           this.startNewRun(true);
@@ -862,7 +862,7 @@ export class GameEngine {
         this.clearActionConfirm();
         return;
       }
-      if (this.fruits.length > 0 && this.phase === 'playing') {
+      if ((this.fruits.length > 0 || this.currentIsRainbow) && this.phase === 'playing') {
         if (
           this.actionConfirmPending?.kind === 'switch_mode' &&
           this.actionConfirmPending.mode === targetMode
@@ -1030,6 +1030,7 @@ export class GameEngine {
     if (propId === 'hammer') {
       pState.freeLeft += 1;
       this.phase = 'hammer_target';
+      this.persistRunSnapshot(false);
       this.showToast('🔨 锤子已就绪！点击任意水果消除');
     } else {
       this.phase = 'playing';
@@ -1075,6 +1076,7 @@ export class GameEngine {
     if (propId === 'hammer') {
       this.props.hammer.freeLeft += 1;
       this.phase = 'hammer_target';
+      this.persistRunSnapshot(false);
       this.showToast('🔨 锤子已就绪！点击任意水果消除');
     } else {
       this.phase = 'playing';
@@ -1544,8 +1546,18 @@ export class GameEngine {
     ) {
       return;
     }
-    if (this.fruits.length === 0 && this.runDropsCount === 0 &&
-        !this.currentIsRainbow && this.mode !== 'blitz') {
+    const isUntouchedBlitz =
+      this.mode === 'blitz' &&
+      this.blitzTimeLeft >= GAME_MODES.blitz.blitzSeconds - 1 &&
+      this.blitzOvertimeUsed === 0 &&
+      !this.pendingRevive &&
+      this.phase !== 'revive_prompt';
+    if (
+      this.fruits.length === 0 &&
+      this.runDropsCount === 0 &&
+      !this.currentIsRainbow &&
+      (this.mode !== 'blitz' || isUntouchedBlitz)
+    ) {
       this.store.clearRunSnapshot();
       return;
     }
@@ -1748,7 +1760,8 @@ export class GameEngine {
       !Number.isFinite(rawDt) || rawDt <= 0 || rawDt > 1
         ? 1 / 60
         : Math.min(0.05, Math.max(0.001, rawDt));
-    const activeSeconds = Number.isFinite(rawDt) ? Math.max(0, rawDt) : 0;
+    const activeSeconds =
+      !Number.isFinite(rawDt) || rawDt <= 0 ? 0 : rawDt > 1 ? dt : rawDt;
 
     try {
       if (!this.hidden) this.update(dt, activeSeconds);
